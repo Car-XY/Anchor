@@ -21,6 +21,21 @@ export const addDays = (s, n) => {
   return iso(d);
 };
 export const daysBetween = (a, b) => Math.round((parse(b) - parse(a)) / 864e5);
+// habits can be scheduled on some weekdays only. days: [0..6], Monday = 0 (missing = every day)
+export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+export const weekday = (s) => (parse(s).getDay() + 6) % 7;
+export const inRange = (h, d) => d >= h.start && (!h.end || d <= h.end);
+// flexible habits (n times a week) can't be worked out here, so only days they were held count
+export const isDue = (h, d) =>
+  inRange(h, d) && (h.active ?? true) && (h.per_week ? h.done.includes(d) : !h.days || h.days.includes(weekday(d)));
+export function scheduleText(days, perWeek) {
+  if (perWeek) return `${perWeek}× a week`;
+  if (!days || days.length === 7) return 'Every day';
+  const key = days.join(',');
+  if (key === '0,1,2,3,4') return 'Weekdays';
+  if (key === '5,6') return 'Weekends';
+  return days.map((d) => WEEKDAYS[d]).join(' · ');
+}
 export const fmt = (s, opts = { day: 'numeric', month: 'short' }) => parse(s).toLocaleDateString(undefined, opts);
 
 export function timeOfDay(hour = new Date().getHours()) {

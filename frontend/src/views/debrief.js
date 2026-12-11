@@ -16,26 +16,27 @@ let messages = [];
 let sending = false;
 
 export const debrief = {
-  title: () => 'Debrief',
-  sub: () => `Talk through your day with ${state.user?.companion.name ?? 'your companion'}.`,
+  eyebrow: () => 'Debrief',
+  title: () => 'Talk it through',
+  sub: () => `${state.user?.companion.name ?? 'Your companion'} can see your goals, habits and journal. Tell it how today went.`,
 
   mount(el) {
     root = el;
     messages = [];
     root.innerHTML = `
-      <div class="panel mx-auto flex max-w-[860px] flex-col overflow-hidden" style="min-height:min(720px, calc(100dvh - 210px))">
-        <div class="flex items-center gap-3.5 border-b border-line px-4.5 py-3.5">
-          <div class="h-[46px] w-[60px] flex-none" data-portrait></div>
+      <div class="flex max-w-[880px] flex-col" style="min-height:min(680px, calc(100dvh - 260px))">
+        <div class="flex items-center gap-4 border-b border-line pb-5">
+          <div class="lb-av flex-none" data-portrait></div>
           <div class="min-w-0 flex-1">
-            <div class="font-serif text-xl leading-tight" data-name></div>
-            <div class="truncate text-[13px] text-muted" data-status></div>
+            <div class="text-[19px] font-extrabold tracking-[-0.02em]" data-name></div>
+            <div class="eyebrow truncate" data-status></div>
           </div>
           <button class="btn" data-clear hidden>Clear chat</button>
         </div>
-        <div class="flex-1 overflow-y-auto px-4.5 py-5" data-scroll>
+        <div class="flex-1 overflow-y-auto py-7" style="max-height:calc(100dvh - 380px)" data-scroll>
           <div class="msgs" data-msgs></div>
         </div>
-        <div class="border-t border-line px-4.5 pt-3 pb-4">
+        <div class="border-t border-line pt-5">
           <div class="mb-3 flex flex-wrap gap-2" data-prompts>
             ${PROMPTS.map((p) => `<button type="button" class="prompt-chip">${esc(p)}</button>`).join('')}
           </div>
@@ -62,7 +63,7 @@ export const debrief = {
     });
     input.addEventListener('input', () => {
       input.style.height = 'auto';
-      input.style.height = `${Math.min(input.scrollHeight, 180)}px`;
+      input.style.height = `${Math.min(input.scrollHeight + 2, 180)}px`;
     });
     $('[data-prompts]', root).addEventListener('click', (e) => {
       const chip = e.target.closest('.prompt-chip');
@@ -112,9 +113,9 @@ function draw({ typing = false } = {}) {
   let html = messages.map(bubble).join('');
   if (!messages.length) {
     html = state.companion.configured
-      ? `<div class="msg assistant"><p>Hi, I'm ${esc(c.name)}. I can see your habits, streaks and reflections. Tell me how today went, or pick one of the prompts below.</p></div>`
-      : `<div class="empty mx-auto max-w-[52ch]">
-           <p class="font-serif text-xl text-ink">${esc(c.name)} isn't connected yet</p>
+      ? `<div class="msg assistant"><p>Hi, I'm ${esc(c.name)}. I can see your goals, habits, streaks and journal. Tell me how today went, or pick one of the prompts below.</p></div>`
+      : `<div class="empty max-w-[56ch]">
+           <p class="text-xl font-extrabold tracking-[-0.02em] text-ink">${esc(c.name)} isn't connected yet</p>
            <p>The debrief chat uses OpenRouter. Add your key as <code>OPENROUTER_API_KEY</code> in the <code>.env</code> file at the project root, then restart Anchor. Until then, ${esc(c.name)} still gives tips from your data while swimming around.</p>
          </div>`;
   }
@@ -155,7 +156,7 @@ async function send(raw) {
 async function clear() {
   const ok = await confirmDialog({
     title: 'Clear this conversation?',
-    body: `${state.user.companion.name} will forget the chat history. Your habits and reflections stay as they are.`,
+    body: `${state.user.companion.name} will forget the chat history. Your goals, habits and journal stay as they are.`,
     confirm: 'Clear chat',
   });
   if (!ok) return;

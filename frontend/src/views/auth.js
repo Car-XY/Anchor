@@ -1,35 +1,42 @@
 import { api } from '../api.js';
-import { $ } from '../lib/util.js';
+import { $, prefersReducedMotion, timeOfDay } from '../lib/util.js';
+import { anchorSvg } from '../anchors/anchors.js';
+import { createScene } from '../scene/scene.js';
+import { openTour } from '../ui/help.js';
 
-const MARK = `<svg class="auth-mark mb-3.5 size-[54px] text-brass" viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="transform-origin:12px 3px;animation:sway 3s ease-in-out infinite alternate"><circle cx="12" cy="4.5" r="2"/><path d="M12 6.5V21M8 10h8M4.5 14.5c.5 3.8 3.6 6.5 7.5 6.5s7-2.7 7.5-6.5"/></g></svg>`;
+// a pretend goal for the welcome scene: anchor hanging at the bow, calm water
+const DEMO = { id: -1, title: '', style: 'classic', color: '#D4B26A', due_today: 3, done_today: 0, all_done: false, zone: { index: 0 } };
 
-const LINKS = [
-  ['GitHub', 'https://github.com/Car-XY'],
-  ['LinkedIn', 'https://www.linkedin.com/in/cary-li-4815642b1/'],
-  ['Instagram', 'https://www.instagram.com/hugh_jass6090/'],
-];
+// a neutral footer for a public release: what Anchor is, and where the code lives
+const LINKS = [['Source on GitHub', 'https://github.com/Car-XY']];
 
 export function renderAuth(root, { onSignedIn }) {
   let mode = 'login';
   root.innerHTML = `
-    <div class="w-full max-w-[400px]">
-      <form class="panel px-7.5 pt-8.5 pb-6.5 shadow-[0_30px_60px_-30px_var(--shadow)]" novalidate>
-        ${MARK}
-        <h1 class="text-[40px] leading-none tracking-[-0.01em]" data-title></h1>
-        <p class="mt-2 mb-6 text-muted" data-lede></p>
+    <div class="grid w-full max-w-[1080px] items-center gap-x-16 gap-y-10 min-[900px]:grid-cols-[minmax(0,1.15fr)_minmax(320px,400px)]">
+      <div class="scene-wrap" style="height:clamp(300px, 62vh, 620px)"><svg class="scene" aria-hidden="true" data-scene></svg></div>
+      <form novalidate>
+        <div class="brand mb-8">Anchor</div>
+        <h1 class="page-title" data-title></h1>
+        <p class="mt-4 mb-9 text-muted" data-lede></p>
         <div class="field"><label for="u">Username</label><input class="input" type="text" id="u" autocomplete="username" required></div>
-        <div class="field"><label for="p">Password</label><input class="input" type="password" id="p" required></div>
+        <div class="field"><label for="p">Password</label><input class="input" type="password" id="p" required aria-describedby="pRule"><span class="hint" id="pRule" data-rule hidden>At least 8 characters.</span></div>
         <div class="field" data-confirm hidden><label for="p2">Confirm password</label><input class="input" type="password" id="p2" autocomplete="new-password"></div>
         <p class="err" role="alert"></p>
         <button class="btn btn-primary w-full py-3" type="submit" data-submit></button>
-        <p class="mt-4.5 text-center text-sm text-muted"><span data-switch-text></span> <button type="button" class="linkish" data-switch></button></p>
+        <p class="mt-6 mb-0 text-sm text-muted"><span data-switch-text></span> <button type="button" class="linkish ml-1" data-switch></button></p>
+        <p class="mt-12 flex flex-wrap gap-5 eyebrow">
+          <button type="button" class="eyebrow hover:text-ink" style="background:none;border:0;padding:0;cursor:pointer" data-about>How Anchor works</button>
+          ${LINKS.map(([label, href]) => `<a class="hover:text-ink" href="${href}" target="_blank" rel="noopener">${label}</a>`).join('')}
+        </p>
       </form>
-      <p class="mt-5 flex justify-center gap-4 text-sm text-faint">
-        ${LINKS.map(([label, href]) => `<a class="hover:text-ink" href="${href}" target="_blank" rel="noopener">${label}</a>`).join('')}
-      </p>
     </div>`;
 
   const form = root.querySelector('form');
+  const scene = createScene($('[data-scene]', root), { reducedMotion: prefersReducedMotion() });
+  scene.setSky(timeOfDay());
+  scene.setSea('calm');
+  scene.update(DEMO);
   const err = form.querySelector('.err');
 
   function setMode(m) {
@@ -37,9 +44,10 @@ export function renderAuth(root, { onSignedIn }) {
     const reg = m === 'register';
     form.querySelector('[data-title]').textContent = reg ? 'Set sail' : 'Welcome back';
     form.querySelector('[data-lede]').textContent = reg
-      ? 'Create an account to start tracking your habits.'
-      : 'Log in to see how your habits are holding.';
+      ? 'Pick who you want to become, then drop an anchor a little deeper every day.'
+      : 'Log in to see how deep your anchors have gone.';
     form.querySelector('[data-confirm]').hidden = !reg;
+    form.querySelector('[data-rule]').hidden = !reg;
     form.querySelector('[data-submit]').textContent = reg ? 'Create account' : 'Log in';
     $('#p', form).autocomplete = reg ? 'new-password' : 'current-password';
     form.querySelector('[data-switch-text]').textContent = reg ? 'Already have an account?' : "Don't have an account?";
@@ -47,15 +55,24 @@ export function renderAuth(root, { onSignedIn }) {
     err.textContent = '';
   }
 
+  form.querySelector('[data-about]').addEventListener('click', () => openTour());
   form.querySelector('[data-switch]').addEventListener('click', () => setMode(mode === 'login' ? 'register' : 'login'));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const u = $('#u', form).value.trim();
     const p = $('#p', form).value;
     const p2 = $('#p2', form).value;
-    if (!u) return ((err.textContent = 'Enter your username.'), $('#u', form).focus());
-    if (!p) return ((err.textContent = 'Enter your password.'), $('#p', form).focus());
-    if (mode === 'register' && p !== p2) return ((err.textContent = "The passwords don't match."), $('#p2', form).focus());
+    // every problem at once, not one per try
+    const problems = [];
+    if (!u) problems.push(['u', 'Enter a username.']);
+    else if (u.length > 64) problems.push(['u', 'Usernames can be up to 64 characters.']);
+    if (!p) problems.push(['p', 'Enter a password.']);
+    else if (mode === 'register' && p.length < 8) problems.push(['p', 'Use at least 8 characters for your password.']);
+    if (mode === 'register' && p && p !== p2) problems.push(['p2', "The passwords don't match."]);
+    if (problems.length) {
+      err.innerHTML = problems.map(([, m]) => `<span class="block">${m}</span>`).join('');
+      return $(`#${problems[0][0]}`, form).focus();
+    }
     const submit = form.querySelector('[data-submit]');
     submit.disabled = true;
     try {

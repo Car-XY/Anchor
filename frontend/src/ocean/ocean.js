@@ -1,5 +1,6 @@
 // ocean background - one fragment shader, plain webgl 1 (three.js was overkill for this)
-// waves/foam/clouds follow the sea state, colours follow time of day + theme
+// waves/foam/clouds follow the sea state, colours follow time of day + theme,
+// and how far your anchors have dropped pulls the view down into darker water
 
 const VERT = `
 attribute vec2 aPos;
@@ -25,6 +26,7 @@ uniform vec3  uDeep;
 uniform vec3  uShallow;
 uniform vec3  uSun;
 uniform vec3  uSunDir;
+uniform float uSnow;     // marine snow drifting in the water, shows up as you go deeper
 
 const float CAM_H = 2.4;
 
@@ -85,8 +87,9 @@ void main() {
   vec2 frag = gl_FragCoord.xy;
   vec3 dir = normalize(vec3((frag.x - 0.5 * uRes.x) / uRes.y, frag.y / uRes.y - uHorizon, 1.15));
   vec3 col;
+  bool water = dir.y <= -0.0015;
 
-  if (dir.y > -0.0015) {
+  if (!water) {
     col = sky(dir, 1.0);
   } else {
     // find where the ray hits the water, 4 steps is enough
@@ -124,6 +127,18 @@ void main() {
     }
     float fog = 1.0 - exp(-t * 0.011);
     col = mix(col, uSkyHor, fog);
+  }
+
+  // marine snow: slow specks sinking through the water once your anchors are deep
+  if (water && uSnow > 0.01) {
+    vec2 sp = frag / uRes.y * 34.0 + vec2(uTime * 0.12, uTime * 0.55);
+    vec2 cell = floor(sp);
+    float h = hash(cell);
+    vec2 off = vec2(hash(cell + 7.1), hash(cell + 3.7)) - 0.5;
+    float d = length(fract(sp) - 0.5 - off * 0.6);
+    float speck = smoothstep(0.1, 0.0, d) * step(0.84, h);
+    float tw = 0.55 + 0.45 * sin(uTime * 1.7 + h * 40.0);
+    col += vec3(0.55, 0.9, 1.0) * speck * tw * uSnow * 0.6;
   }
 
   // rain (storm only)
@@ -171,6 +186,10 @@ const PALETTES = {
 
 const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
 const lerp = (a, b, t) => a + (b - a) * t;
+const mixc = (a, b, t) => a.map((v, i) => lerp(v, b[i], t));
+const smooth = (t) => t * t * (3 - 2 * t);
+// what the water turns into at the bottom of the trenches
+const ABYSS = { deep: hex('#01040b'), shallow: hex('#0a3350'), sky: hex('#050d1a') };
 const greyOut = (c, k) => {
   const l = c[0] * 0.3 + c[1] * 0.55 + c[2] * 0.15;
   const tint = [0.82, 0.88, 1.0];
@@ -189,7 +208,8 @@ export function createOcean(canvas, { reducedMotion = false } = {}) {
     return s;
   };
 
-  let prog, loc, raf = 0, last = 0, time = 0, running = false, needsFrame = true, horizon = 0.56;
+  let prog, loc, raf = 0, last = 0, time = 0, running = false, needsFrame = true, horizon = 0.56, baseHorizon = 0.56;
+  let depth = 0, depthTarget = 0; // 0 at the surface, 1 at the bottom of the trenches
   const cur = { ...SEA_PARAMS.calm };
   let target = { ...SEA_PARAMS.calm };
   let paletteKey = ['dark', 'night'];
@@ -210,7 +230,7 @@ export function createOcean(canvas, { reducedMotion = false } = {}) {
     gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
     loc = {};
     for (const name of ['uRes', 'uTime', 'uAmp', 'uFreq', 'uSpeed', 'uDecay', 'uFoam', 'uCloud', 'uSunVis', 'uHorizon',
-      'uSkyTop', 'uSkyHor', 'uDeep', 'uShallow', 'uSun', 'uSunDir']) {
+      'uSkyTop', 'uSkyHor', 'uDeep', 'uShallow', 'uSun', 'uSunDir', 'uSnow']) {
       loc[name] = gl.getUniformLocation(prog, name);
     }
   }
@@ -225,7 +245,7 @@ export function createOcean(canvas, { reducedMotion = false } = {}) {
       canvas.height = h;
       gl.viewport(0, 0, w, h);
     }
-    horizon = innerWidth < 820 ? 0.6 : 0.56;
+    baseHorizon = innerWidth < 820 ? 0.6 : 0.56;
     needsFrame = true;
   }
 
@@ -233,15 +253,28 @@ export function createOcean(canvas, { reducedMotion = false } = {}) {
     const [theme, tod] = paletteKey;
     const p = PALETTES[theme][tod];
     const grey = cur.grey;
-    pal.skyTop = greyOut(hex(p[0]), grey);
-    pal.skyHor = greyOut(hex(p[1]), grey);
-    pal.deep = greyOut(hex(p[2]), grey * 0.8);
-    pal.shallow = greyOut(hex(p[3]), grey);
+    // deeper anchors: darker water, a dimmer sky, and the horizon climbs so you look down into the sea
+    const d = smooth(Math.min(1, Math.max(0, depth)));
+    // nothing covers the ocean any more, so in light mode the water stays pale enough for dark text
+    const light = theme === 'light';
+    const k = light ? 0.35 : 1;
+    const pale = (c) => (light ? mixc(c, [1, 1, 1], 0.38) : c);
+    pal.skyTop = mixc(greyOut(hex(p[0]), grey), ABYSS.sky, d * 0.5 * k);
+    pal.skyHor = mixc(greyOut(hex(p[1]), grey), ABYSS.shallow, d * 0.45 * k);
+    pal.deep = pale(mixc(greyOut(hex(p[2]), grey * 0.8), ABYSS.deep, d * 0.9 * k));
+    pal.shallow = pale(mixc(greyOut(hex(p[3]), grey), ABYSS.shallow, d * 0.75 * k));
+    horizon = lerp(baseHorizon, 0.86, d);
     pal.sun = hex(p[4]);
     const elev = p[5];
-    const d = [0.42, elev, 1.0];
-    const len = Math.hypot(...d);
-    pal.sunDir = d.map((v) => v / len);
+    // put the sun/moon behind the sidebar (or near the left edge on phones), whatever the window
+    // size, so its glint on the water never lands under text. the view ray's x/z is 1.15 * screen
+    // offset / height, so solve for the direction that lands on that spot
+    const w = innerWidth || 1;
+    const h = innerHeight || 1;
+    const targetX = w > 820 ? 110 : w * 0.12;
+    const sd = [(targetX - w / 2) / (1.15 * h), elev, 1.0];
+    const len = Math.hypot(...sd);
+    pal.sunDir = sd.map((v) => v / len);
   }
 
   function draw() {
@@ -254,7 +287,7 @@ export function createOcean(canvas, { reducedMotion = false } = {}) {
     gl.uniform1f(loc.uDecay, cur.decay);
     gl.uniform1f(loc.uFoam, cur.foam);
     gl.uniform1f(loc.uCloud, cur.cloud);
-    gl.uniform1f(loc.uSunVis, cur.sunVis);
+    gl.uniform1f(loc.uSunVis, cur.sunVis * (1 - 0.85 * smooth(Math.min(1, Math.max(0, depth)))));
     gl.uniform1f(loc.uHorizon, horizon);
     gl.uniform3fv(loc.uSkyTop, pal.skyTop);
     gl.uniform3fv(loc.uSkyHor, pal.skyHor);
@@ -262,6 +295,7 @@ export function createOcean(canvas, { reducedMotion = false } = {}) {
     gl.uniform3fv(loc.uShallow, pal.shallow);
     gl.uniform3fv(loc.uSun, pal.sun);
     gl.uniform3fv(loc.uSunDir, pal.sunDir);
+    gl.uniform1f(loc.uSnow, smooth(Math.min(1, Math.max(0, (depth - 0.25) / 0.6))));
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -278,6 +312,8 @@ export function createOcean(canvas, { reducedMotion = false } = {}) {
       if (Math.abs(next - target[key]) > 1e-3) settling = true;
       cur[key] = next;
     }
+    depth = lerp(depth, depthTarget, k);
+    if (Math.abs(depth - depthTarget) > 1e-3) settling = true;
     if (!reducedMotion) time = (time + dt) % 3600;
     if (reducedMotion && !settling && !needsFrame) return;
     needsFrame = false;
@@ -319,6 +355,12 @@ export function createOcean(canvas, { reducedMotion = false } = {}) {
     setSea(state, { instant = false } = {}) {
       target = { ...(SEA_PARAMS[state] || SEA_PARAMS.calm) };
       if (instant) Object.assign(cur, target);
+      needsFrame = true;
+    },
+    /** 0 = sunlight zone, 1 = the bottom of the trenches */
+    setDepth(d, { instant = false } = {}) {
+      depthTarget = Math.min(1, Math.max(0, d));
+      if (instant) depth = depthTarget;
       needsFrame = true;
     },
     setPalette(theme, tod) {

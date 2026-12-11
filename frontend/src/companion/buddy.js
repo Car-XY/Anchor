@@ -1,12 +1,37 @@
-// floating companion. swims around the bottom part of the screen, stops when
-// you hover it, and shows tips from /api/companion/nudge
+// floating companion. it waits in the corner by default. with "follow my cursor" on (desktop
+// only) it swims after your cursor, keeping a little distance, and steps aside while you type.
+// it shares one tip per session from /api/companion/nudge, and another only after you've done
+// something (and not more than every ten minutes). "Quiet today" stops unprompted tips until tomorrow.
+// click it to chat: a small window opens and it swims over to sit on top of it.
 import { api } from '../api.js';
-import { esc, prefersReducedMotion } from '../lib/util.js';
+import { esc, prefersReducedMotion, store } from '../lib/util.js';
 import { seaState, state, subscribe } from '../state.js';
 import { animalSvg } from './animals.js';
+import { createMiniChat } from './minichat.js';
 
-const SPEED = 42; // px per second at calm sea
-const NUDGE_EVERY = 6 * 60 * 1000;
+const GAP = 92; // how far it keeps from the cursor (px, centre to cursor)
+const REFRESH_EVERY = 5 * 60 * 1000; // keeps the tips fresh, but doesn't show one by itself
+const FIRST_TIP = 8000;
+const TIP_GAP = 10 * 60 * 1000; // at least this long between unprompted tips
+const SHOW_FOR = 10000;
+const TEXT_FIELD = 'input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button]):not([type=submit]), textarea, select, [contenteditable="true"]';
+
+const todayKey = () => new Date().toLocaleDateString('en-CA'); // YYYY-MM-DD, local
+const quietToday = () => store.get('anchor.quietDay', '') === todayKey();
+const tippedThisSession = () => {
+  try {
+    return sessionStorage.getItem('anchor.tipped') === '1';
+  } catch {
+    return false;
+  }
+};
+const markTipped = () => {
+  try {
+    sessionStorage.setItem('anchor.tipped', '1');
+  } catch {
+    /* storage blocked */
+  }
+};
 
 export function mountBuddy() {
   const el = document.createElement('div');
@@ -15,145 +40,316 @@ export function mountBuddy() {
     <div class="bubble" role="status" hidden>
       <div class="who"></div><div class="say"></div>
       <div class="bubble-acts">
-        <a class="btn btn-primary" href="#debrief">Debrief</a>
-        <button type="button" class="btn" data-hush>Hide</button>
+        <button type="button" class="btn btn-primary btn-sm" data-reply>Reply</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-next>Another tip</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-hush>Hide</button>
+        <button type="button" class="btn btn-ghost btn-sm" data-quiet title="No more tips until tomorrow. You can still click me to chat.">Quiet today</button>
       </div>
     </div>
-    <button type="button" class="buddy-body"><div class="buddy-flip"><div class="buddy-bob"></div></div></button>`;
+    <button type="button" class="buddy-body"><div class="buddy-flip"><div class="buddy-tilt"><div class="buddy-bob"></div></div></div></button>`;
   document.body.append(el);
 
   const bubble = el.querySelector('.bubble');
   const bob = el.querySelector('.buddy-bob');
+  const tilt = el.querySelector('.buddy-tilt');
   const btn = el.querySelector('.buddy-body');
-  btn.style.position = 'relative';
-  let x = 0, y = 0, timer = 0, hideTimer = 0, nudgeTimer = 0, paused = false, lastTip = '', lastAnimal = '', lastMood = '';
-  let visible = false;
+  const finePointer = matchMedia('(hover: hover) and (pointer: fine)');
 
-  const roaming = () => state.user?.companion.roam && !prefersReducedMotion();
+  let x = 0, y = 0, vx = 0, vy = 0;
+  let px = null, py = null; // last pointer position
+  let raf = 0, last = 0;
+  let visible = false, hovering = false, typing = false;
+  let allowed = true, started = false; // the page can hide it (Debrief), and it waits for start()
+  let tips = [], tipIdx = 0, lastShown = 0;
+  let hideTimer = 0, tipTimer = 0, firstTimer = 0;
+  let lastAnimal = '', lastMood = '';
+  let shownTip = ''; // the tip in the bubble (or behind the dot on phones), for Reply
+
+  const chat = createMiniChat({
+    onOpen() {
+      hush();
+      el.classList.remove('has-tip');
+      el.classList.add('chatting');
+      reposition();
+    },
+    onClose() {
+      el.classList.remove('chatting');
+      reposition();
+      btn.focus({ preventScroll: true });
+    },
+  });
+
+  const following = () => visible && state.user?.companion.roam && !prefersReducedMotion() && finePointer.matches && !typing;
+  const paused = () => !bubble.hidden || hovering;
+  const size = () => ({ w: el.offsetWidth || 96, h: el.offsetHeight || 72 });
 
   function bounds() {
-    const w = el.offsetWidth || 92;
-    const h = el.offsetHeight || 70;
+    const { w, h } = size();
+    const vw = document.documentElement.clientWidth || innerWidth; // leaves out the scrollbar
     const mobile = innerWidth <= 820;
-    const left = mobile ? 12 : 236; // stay clear of the side rail
-    const right = innerWidth - w - 16;
-    const bottom = innerHeight - h - (mobile ? 92 : 22);
-    const top = Math.max(innerHeight * (mobile ? 0.5 : 0.42), 120);
-    return { left, right: Math.max(left, right), top: Math.min(top, bottom), bottom };
+    // on desktop it stays out of the sidebar, so it never sits on the nav labels
+    const rail = mobile ? 0 : document.querySelector('#app:not([hidden]) .rail')?.getBoundingClientRect().right ?? 0;
+    return { left: rail + 8, top: 8, right: vw - w - 8, bottom: innerHeight - h - (mobile ? 96 : 14) };
   }
 
-  function place(nx, ny, seconds) {
-    el.style.transitionDuration = `${seconds}s`;
-    el.classList.toggle('left', nx < x - 1 || (Math.abs(nx - x) <= 1 && el.classList.contains('left')));
-    x = nx;
-    y = ny;
-    // open the bubble towards the middle so it doesn't go off screen
-    el.classList.toggle('bubble-right', x < innerWidth / 2);
-    el.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+  function chatSpot() {
+    const r = chat.rect();
+    const { w, h } = size();
+    return { x: Math.max(8, r.left + 10), y: Math.max(8, r.top - h + 16), w };
   }
+
+  function apply() {
+    el.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+    el.classList.toggle('bubble-right', x + size().w / 2 < innerWidth / 2);
+    el.classList.toggle('bubble-below', y < 230);
+  }
+
+  function frame(now) {
+    raf = 0;
+    if (!following()) return;
+    const dt = Math.min(0.05, (now - (last || now)) / 1000 || 0.016);
+    last = now;
+    const { w, h } = size();
+    let tx = x, ty = y;
+    if (chat.isOpen()) {
+      const spot = chatSpot();
+      tx = spot.x;
+      ty = spot.y;
+    } else if (px != null && !paused()) {
+      const cx = x + w / 2, cy = y + h / 2;
+      const dx = px - cx, dy = py - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > GAP) {
+        tx = px - (dx / dist) * GAP - w / 2;
+        ty = py - (dy / dist) * GAP - h / 2;
+      }
+    }
+    const b = bounds();
+    if (!chat.isOpen()) {
+      tx = Math.min(b.right, Math.max(b.left, tx));
+      ty = Math.min(b.bottom, Math.max(b.top, ty));
+    }
+    // a soft spring: it accelerates after you, overshoots a touch, then settles
+    const swim = { calm: 1, open: 1.25, storm: 1.6 }[seaState()] ?? 1;
+    const k = 9 * swim, damp = 5.2;
+    vx += (tx - x) * k * dt;
+    vy += (ty - y) * k * dt;
+    const f = Math.exp(-damp * dt);
+    vx *= f;
+    vy *= f;
+    x += vx * dt;
+    y += vy * dt;
+    if (vx < -25) el.classList.add('left');
+    else if (vx > 25) el.classList.remove('left');
+    const facing = el.classList.contains('left') ? -1 : 1;
+    const angle = Math.max(-16, Math.min(16, vy * 0.045)) * facing;
+    tilt.style.transform = `rotate(${angle.toFixed(1)}deg)`;
+    el.classList.toggle('fast', Math.hypot(vx, vy) > 260);
+    apply();
+    const moving = Math.hypot(vx, vy) > 2 || Math.hypot(tx - x, ty - y) > 1;
+    if (moving) raf = requestAnimationFrame(frame);
+    else {
+      tilt.style.transform = '';
+      if (chat.isOpen()) el.classList.remove('left'); // settle facing the conversation
+    }
+  }
+
+  const kick = () => {
+    if (!raf && following()) {
+      last = 0;
+      raf = requestAnimationFrame(frame);
+    }
+  };
 
   function dock() {
-    clearTimeout(timer);
+    cancelAnimationFrame(raf);
+    raf = 0;
     el.classList.add('docked');
-    const b = bounds();
-    el.classList.add('left');
-    place(b.right, b.bottom, 0);
+    tilt.style.transform = '';
+    if (chat.isOpen()) {
+      const spot = chatSpot();
+      el.classList.remove('left');
+      x = spot.x;
+      y = spot.y;
+    } else {
+      const b = bounds();
+      el.classList.add('left');
+      x = b.right;
+      y = b.bottom;
+    }
+    apply();
   }
 
-  function swim() {
-    clearTimeout(timer);
-    if (!visible || paused) return;
-    if (!roaming()) return dock();
-    el.classList.remove('docked');
-    const b = bounds();
-    const nx = b.left + Math.random() * (b.right - b.left);
-    const ny = b.top + Math.random() * (b.bottom - b.top);
-    const swimFactor = { calm: 1, open: 1.4, storm: 2 }[seaState()];
-    const secs = Math.max(2.5, Math.hypot(nx - x, ny - y) / (SPEED * swimFactor));
-    place(nx, ny, secs);
-    timer = setTimeout(swim, (secs + 2 + Math.random() * 5) * 1000);
+  function reposition() {
+    if (!visible) return;
+    if (following()) {
+      el.classList.remove('docked');
+      const b = bounds();
+      x = Math.min(b.right, Math.max(b.left, x));
+      y = Math.min(b.bottom, Math.max(b.top, y));
+      apply();
+      kick();
+    } else dock();
   }
 
-  function freeze() {
-    // read the position out of the transform so it stops right where it is
-    const m = new DOMMatrixReadOnly(getComputedStyle(el).transform);
-    clearTimeout(timer);
-    el.style.transitionDuration = '0s';
-    x = m.m41;
-    y = m.m42;
-    el.classList.toggle('bubble-right', x < innerWidth / 2);
-    el.style.transform = `translate(${x}px, ${y}px)`;
-  }
+  addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    px = e.clientX;
+    py = e.clientY;
+    kick();
+  }, { passive: true });
 
-  function pause() {
-    if (paused) return;
-    paused = true;
-    if (roaming()) freeze();
-  }
-  function resume() {
-    if (!paused || !bubble.hidden) return;
-    paused = false;
-    timer = setTimeout(swim, 1200);
-  }
+  // keep out of the way of forms: it goes back to its corner while you type (and on phones,
+  // where the corner is near the fields, it ducks out of sight until you're done)
+  addEventListener('focusin', (e) => {
+    if (!e.target.matches?.(TEXT_FIELD) || el.contains(e.target) || chat.el.contains(e.target)) return;
+    typing = true;
+    el.classList.toggle('tucked', !finePointer.matches);
+    hush();
+    reposition();
+  });
+  addEventListener('focusout', (e) => {
+    if (!e.target.matches?.(TEXT_FIELD)) return;
+    setTimeout(() => {
+      if (document.activeElement?.matches?.(TEXT_FIELD) && !chat.el.contains(document.activeElement)) return;
+      typing = false;
+      el.classList.remove('tucked');
+      reposition();
+    }, 0);
+  });
+  addEventListener('resize', reposition);
+  finePointer.addEventListener?.('change', reposition);
 
-  function say(text, { sticky = false } = {}) {
-    if (!text) return;
+  // ---------- tips ----------
+  function say(text, { sticky = false, actions = true } = {}) {
+    if (!text || !visible || chat.isOpen()) return;
+    shownTip = text;
     el.querySelector('.who').textContent = state.user.companion.name;
     el.querySelector('.say').innerHTML = esc(text);
+    el.querySelector('.bubble-acts').hidden = !actions;
+    el.querySelector('[data-next]').hidden = tips.length < 2;
     bubble.hidden = false;
-    pause();
+    el.classList.remove('has-tip');
+    lastShown = Date.now();
     clearTimeout(hideTimer);
-    if (!sticky) hideTimer = setTimeout(hush, 11000);
+    if (!sticky) hideTimer = setTimeout(hush, SHOW_FOR);
   }
   function hush() {
     bubble.hidden = true;
-    paused = true; // let resume() restart the swim
-    resume();
+    clearTimeout(hideTimer);
+    kick();
   }
 
-  async function fetchNudge({ show = true } = {}) {
-    if (!state.user) return;
-    try {
-      const { text } = await api.nudge();
-      if (show && text && text !== lastTip && !document.hidden && visible) {
-        // on phones the bubble covers too much, show a dot instead
-        if (innerWidth <= 820) el.classList.add('has-tip');
-        else say(text);
-      }
-      lastTip = text;
-    } catch {
-      /* tips are optional */
+  const canInterrupt = () =>
+    visible && !typing && !quietToday() && !chat.isOpen() && !document.hidden && !document.querySelector('dialog[open], details.menu[open]');
+
+  function nextTip({ sticky = false } = {}) {
+    if (!tips.length) return false;
+    const text = tips[tipIdx % tips.length];
+    tipIdx++;
+    if (!finePointer.matches && !sticky) {
+      el.classList.add('has-tip'); // on phones a bubble covers too much, so just show a dot
+      shownTip = text;
+      return true;
     }
+    say(text, { sticky });
+    return true;
+  }
+
+  async function fetchTips() {
+    if (!state.user) return false;
+    try {
+      const res = await api.nudge();
+      const fresh = res.tips?.length ? res.tips : [res.text].filter(Boolean);
+      const changed = fresh.join('|') !== tips.join('|');
+      if (changed) {
+        tips = fresh;
+        tipIdx = 0;
+      }
+      return changed;
+    } catch {
+      return false; // tips are optional
+    }
+  }
+
+  // tips stay fresh in the background, but only show on their own once per session (see start)
+  // and after you've done something (see the subscribe below)
+  function schedule() {
+    clearInterval(tipTimer);
+    tipTimer = setInterval(fetchTips, REFRESH_EVERY);
   }
 
   function draw() {
     const animal = state.user?.companion.animal ?? 'seal';
-    const mood = seaState();
-    if (animal === lastAnimal && mood === lastMood) return;
+    const m = seaState();
+    if (animal === lastAnimal && m === lastMood) return;
     lastAnimal = animal;
-    lastMood = mood;
-    bob.innerHTML = animalSvg(animal, mood);
-    btn.setAttribute('aria-label', `${state.user?.companion.name ?? 'Companion'}: show a tip`);
+    lastMood = m;
+    bob.innerHTML = animalSvg(animal, m);
+    btn.setAttribute('aria-label', `Chat with ${state.user?.companion.name ?? 'your companion'}`);
   }
 
   function setVisible(on) {
     visible = on;
     el.hidden = !on;
-    if (on) swim();
-    else clearTimeout(timer);
+    if (!on) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+      bubble.hidden = true;
+      chat.close({ silent: true });
+      el.classList.remove('chatting');
+      return;
+    }
+    reposition();
   }
 
+  function react(kind) {
+    if (!visible) return;
+    const cls = kind === 'spin' ? 'spin' : 'hop';
+    el.classList.remove('hop', 'spin');
+    void el.offsetWidth;
+    el.classList.add(cls);
+    setTimeout(() => el.classList.remove(cls), 1100);
+  }
+
+  // click the companion to talk to it. a tip waiting behind the dot (phones) comes along
   btn.addEventListener('click', () => {
-    el.classList.remove('has-tip');
-    if (!bubble.hidden) return hush();
-    if (lastTip) say(lastTip, { sticky: true });
-    else fetchNudge();
+    const waiting = el.classList.contains('has-tip') ? shownTip : '';
+    chat.toggle({ replyTo: waiting });
   });
-  el.addEventListener('mouseenter', pause);
-  el.addEventListener('mouseleave', () => bubble.hidden && resume());
+  el.addEventListener('pointerenter', () => (hovering = true));
+  el.addEventListener('pointerleave', () => {
+    hovering = false;
+    kick();
+  });
   el.querySelector('[data-hush]').addEventListener('click', hush);
-  el.querySelector('a[href="#debrief"]').addEventListener('click', hush);
-  addEventListener('resize', () => (roaming() ? swim() : dock()));
+  el.querySelector('[data-quiet]').addEventListener('click', () => {
+    store.set('anchor.quietDay', todayKey());
+    hush();
+    el.classList.remove('has-tip');
+  });
+  el.querySelector('[data-next]').addEventListener('click', () => nextTip({ sticky: true }));
+  el.querySelector('[data-reply]').addEventListener('click', () => chat.open({ replyTo: shownTip }));
+
+  // a goal menu opening wins over a tip that could cover it
+  document.addEventListener('toggle', (e) => e.target.matches?.('details.menu') && e.target.open && hush(), true);
+
+  // celebrate with the anchor scene
+  addEventListener('anchor:held', () => react('hop'));
+  addEventListener('anchor:zone', (e) => {
+    react('spin');
+    const { title, zone } = e.detail ?? {};
+    setTimeout(() => {
+      if (visible && !chat.isOpen() && !typing) say(`${title} just sank into the ${zone}. That's a milestone worth noticing.`, { actions: false });
+    }, 900);
+  });
+  addEventListener('anchor:anchored', (e) => {
+    react('spin');
+    const title = e.detail?.title;
+    setTimeout(() => {
+      if (canInterrupt() && bubble.hidden) say(title ? `Anchor's down for ${title}. That's another vote for who you're becoming.` : "Anchor's down. Nicely held.", { actions: false });
+    }, 500);
+  });
 
   let debounce = 0;
   subscribe((s, patch) => {
@@ -161,9 +357,21 @@ export function mountBuddy() {
     draw();
     if ('overview' in patch && patch.overview) {
       clearTimeout(debounce);
-      debounce = setTimeout(() => fetchNudge(), s.overview.summary.all_done ? 300 : 2500);
+      debounce = setTimeout(async () => {
+        const before = tips;
+        const changed = await fetchTips();
+        // a tip on screen that your new data has made out of date (like "1 habit to go" right
+        // after you held it) quietly goes away instead of sitting there being wrong
+        if (changed && before.includes(shownTip) && !tips.includes(shownTip)) {
+          bubble.hidden = true;
+          el.classList.remove('has-tip');
+        }
+        // after a change in your data, share a fresh tip, but not too often
+        // (and not before the first one has had its turn)
+        if (changed && lastShown && canInterrupt() && bubble.hidden && Date.now() - lastShown > TIP_GAP) nextTip();
+      }, 2500);
     }
-    if ('user' in patch) (roaming() ? swim() : dock());
+    if ('user' in patch) reposition();
   });
 
   return {
@@ -172,19 +380,29 @@ export function mountBuddy() {
       const b = bounds();
       x = b.right;
       y = b.bottom;
-      el.style.transform = `translate(${x}px, ${y}px)`;
       el.classList.add('left');
-      el.classList.remove('bubble-right');
-      setVisible(true);
-      setTimeout(() => fetchNudge(), 3500);
-      clearInterval(nudgeTimer);
-      nudgeTimer = setInterval(() => fetchNudge(), NUDGE_EVERY);
+      apply();
+      started = true;
+      setVisible(allowed);
+      clearTimeout(firstTimer);
+      firstTimer = setTimeout(async () => {
+        await fetchTips();
+        if (tippedThisSession()) return void (lastShown = Date.now());
+        if (canInterrupt() && bubble.hidden && !lastShown && nextTip()) markTipped();
+      }, FIRST_TIP);
+      schedule();
     },
     stop() {
+      started = false;
+      chat.reset();
       setVisible(false);
-      clearInterval(nudgeTimer);
-      lastTip = '';
+      clearInterval(tipTimer);
+      clearTimeout(firstTimer);
+      tips = [];
     },
-    show: setVisible,
+    show(on) {
+      allowed = on;
+      setVisible(on && started);
+    },
   };
 }

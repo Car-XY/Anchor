@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-from sqlalchemy import delete, select
+import re
+
+from sqlalchemy import delete, func, select
 
 from ..auth import ApiError, current_user, login_required
 from ..extensions import db
 from ..models import Habit, HabitLog
 from ..repository import user_today
-from . import body, bp, colour, overview_response, parse_date, text
+from . import body, bp, overview_response, parse_date, text
+from .goals import own_goal
 
 
 def _own_habit(habit_id: int) -> Habit:
@@ -16,17 +19,64 @@ def _own_habit(habit_id: int) -> Habit:
     return habit
 
 
+def _days(data: dict) -> int:
+    """{"days": [0, 2, 4]} (monday = 0) -> a weekday bitmask. missing means every day"""
+    raw = data.get("days")
+    if raw is None:
+        return 127
+    if not isinstance(raw, list) or not all(isinstance(d, int) and not isinstance(d, bool) and 0 <= d <= 6 for d in raw):
+        raise ApiError("Pick the days of the week for this habit.", field="days")
+    if not raw:
+        raise ApiError("Pick at least one day of the week.", field="days")
+    return sum(1 << d for d in set(raw))
+
+
+def _int(data: dict, key: str, label: str, lo: int, hi: int) -> int | None:
+    raw = data.get(key)
+    if raw in (None, ""):
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        raise ApiError(f"The {label} needs to be a number.", field=key)
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ApiError(f"The {label} needs to be a number.", field=key)
+    if not lo <= value <= hi:
+        raise ApiError(f"The {label} needs to be between {lo} and {hi}.", field=key)
+    return value
+
+
+def _remind(data: dict) -> str | None:
+    raw = data.get("remind_at")
+    if not raw:
+        return None
+    if not isinstance(raw, str) or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", raw):
+        raise ApiError("Pick a reminder time like 08:30.", field="remind_at")
+    return raw
+
+
 def _fields(data: dict) -> dict:
+    title = text(data, "title", "title", max_len=120)
+    if data.get("goal_id") in (None, ""):
+        raise ApiError("Pick the goal this habit builds towards.", field="goal_id")
+    goal = own_goal(data.get("goal_id"))
     start = parse_date(data, "start", "start date")
     end = parse_date(data, "end", "end date", required=False)
     if end and end < start:
         raise ApiError("The end date needs to be on or after the start date.", field="end")
+    per_week = _int(data, "per_week", "times a week", 1, 6)
     return {
-        "title": text(data, "title", "title", max_len=120),
+        "per_week": per_week,
+        "target": _int(data, "target", "daily target", 1, 100_000),
+        "unit": text(data, "unit", "unit", required=False, max_len=24),
+        "remind_at": _remind(data),
+        "days": 127 if per_week else _days(data),
+        "title": title,
         "description": text(data, "notes", "note", required=False, max_len=500),
         "start_date": start,
         "end_date": end,
-        "colour": colour(data),
+        "goal_id": goal.id,
+        "colour": goal.colour,  # habits wear their goal's colour
     }
 
 
@@ -39,7 +89,9 @@ def get_overview():
 @bp.post("/habits")
 @login_required
 def create_habit():
-    db.session.add(Habit(user_id=current_user().id, **_fields(body())))
+    fields = _fields(body())
+    last = db.session.scalar(select(func.max(Habit.position)).where(Habit.goal_id == fields["goal_id"]))
+    db.session.add(Habit(user_id=current_user().id, position=(last or 0) + 1, **fields))
     db.session.commit()
     return overview_response(201)
 
@@ -77,13 +129,41 @@ def set_log(habit_id: int, day: str):
         raise ApiError("You can't log a day that hasn't happened yet.")
     if on < habit.start_date or (habit.end_date and on > habit.end_date):
         raise ApiError("That day is outside this habit's dates.")
-    done = bool(body().get("done"))
+    data = body()
     existing = db.session.scalar(
         select(HabitLog).where(HabitLog.habit_id == habit.id, HabitLog.completed_on == on)
     )
+    if "amount" in data and habit.target:
+        # quantity habits: {"amount": 12}. 0 clears the day, the target or more holds it
+        amount = _int(data, "amount", "amount", 0, 1_000_000) or 0
+        if amount == 0:
+            if existing is not None:
+                db.session.delete(existing)
+        elif existing is None:
+            db.session.add(HabitLog(habit_id=habit.id, completed_on=on, amount=amount))
+        else:
+            existing.amount = amount
+        db.session.commit()
+        return overview_response()
+    done = bool(data.get("done"))
     if done and existing is None:
-        db.session.add(HabitLog(habit_id=habit.id, completed_on=on))
+        db.session.add(HabitLog(habit_id=habit.id, completed_on=on, amount=habit.target))
+    elif done and existing is not None and habit.target and (existing.amount or 0) < habit.target:
+        existing.amount = habit.target  # ticking a partial day fills it up
     elif not done and existing is not None:
         db.session.delete(existing)
+    db.session.commit()
+    return overview_response()
+
+
+@bp.post("/habits/order")
+@login_required
+def order_habits():
+    """{"ids": [3, 1, 2]}: the new order of habits (within their goals)"""
+    ids = body().get("ids")
+    if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids):
+        raise ApiError("Send the habit ids as a list.", field="ids")
+    for pos, hid in enumerate(ids):
+        _own_habit(hid).position = pos
     db.session.commit()
     return overview_response()

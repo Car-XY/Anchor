@@ -16,6 +16,7 @@ from ..services.companion import (
     build_context,
     nudge_key,
     openrouter_chat,
+    parse_tips,
     pick_local,
     system_prompt,
 )
@@ -50,26 +51,32 @@ def companion_status():
     return jsonify(configured=_configured(), model=current_app.config["OPENROUTER_MODEL"])
 
 
+def _tips(tips: list[str], source: str):
+    return jsonify(text=tips[0], tips=tips, source=source)
+
+
 @bp.get("/companion/nudge")
 @login_required
 def nudge():
-    """tip for the floating companion. cached so the model only gets called when the data changes"""
+    """a few tips for the floating companion to show over time. cached so the model
+    only gets called when the data changes"""
     user = current_user()
     ov = build_overview(user)
     hour = user_now(user).hour
     key = nudge_key(ov, hour, user.companion_animal, user.companion_name)
     if user.nudge_key == key and user.nudge_text:
-        return jsonify(text=user.nudge_text, source="cache")
+        return _tips(user.nudge_text.split("\n"), "cache")
     if _configured():
         try:
-            tip = _ask(user, [{"role": "user", "content": NUDGE_INSTRUCTION}], ov, max_tokens=800, temperature=0.8)
-            tip = tip.strip().strip('"').splitlines()[0][:220]
-            user.nudge_key, user.nudge_text = key, tip
-            db.session.commit()
-            return jsonify(text=tip, source="ai")
+            reply = _ask(user, [{"role": "user", "content": NUDGE_INSTRUCTION}], ov, max_tokens=1200, temperature=0.8)
+            tips = parse_tips(reply)
+            if tips:
+                user.nudge_key, user.nudge_text = key, "\n".join(tips)
+                db.session.commit()
+                return _tips(tips, "ai")
         except CompanionError as exc:
             current_app.logger.warning("Companion nudge failed: %s", exc)
-    return jsonify(text=pick_local(ov, hour, key), source="local")
+    return _tips(pick_local(ov, hour, key), "local")
 
 
 @bp.get("/companion/messages")
@@ -87,8 +94,13 @@ def list_messages():
 @bp.post("/companion/messages")
 @login_required
 def send_message():
+    """{"content": "...", "tip": "..."}. tip is optional: when you reply to a floating tip, the
+    tip is saved into the conversation first, so the companion (and the history) knows what
+    you're answering"""
     user = current_user()
-    content = text(body(), "content", "message", max_len=4000)
+    data = body()
+    content = text(data, "content", "message", max_len=4000)
+    tip = text(data, "tip", "tip", required=False, max_len=400)
     if not _configured():
         raise ApiError(
             "The companion isn't connected yet. Add OPENROUTER_API_KEY to your .env file and restart Anchor.", 503
@@ -107,6 +119,11 @@ def send_message():
         select(ChatMessage).where(ChatMessage.user_id == user.id).order_by(ChatMessage.id.desc()).limit(HISTORY)
     ).all()
     messages = [{"role": m.role, "content": m.content} for m in reversed(history)]
+    # don't repeat the tip if it's already the last thing the companion said
+    if tip and (not messages or messages[-1] != {"role": "assistant", "content": tip}):
+        messages.append({"role": "assistant", "content": tip})
+    else:
+        tip = ""
     messages.append({"role": "user", "content": content})
 
     try:
@@ -116,11 +133,14 @@ def send_message():
     except CompanionError as exc:
         raise ApiError(str(exc), 502)
 
-    mine = ChatMessage(user_id=user.id, role="user", content=content)
-    theirs = ChatMessage(user_id=user.id, role="assistant", content=reply)
-    db.session.add_all([mine, theirs])
+    rows = [ChatMessage(user_id=user.id, role="assistant", content=tip)] if tip else []
+    rows += [
+        ChatMessage(user_id=user.id, role="user", content=content),
+        ChatMessage(user_id=user.id, role="assistant", content=reply),
+    ]
+    db.session.add_all(rows)
     db.session.commit()
-    return jsonify(messages=[mine.to_dict(), theirs.to_dict()]), 201
+    return jsonify(messages=[m.to_dict() for m in rows]), 201
 
 
 @bp.delete("/companion/messages")

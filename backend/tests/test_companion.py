@@ -4,17 +4,22 @@ import pytest
 
 from anchor.services import companion as c
 from anchor.services.demo import demo_habits, demo_reflections
-from anchor.services.metrics import HabitData, ReflectionData, overview
+from anchor.services.demo import demo_goals
+from anchor.services.metrics import GoalData, HabitData, ReflectionData, overview
 
 TODAY = date(2026, 11, 24)
 
 
 def demo_overview(scale=1.0):
+    goals = [GoalData(id=i + 1, title=g["title"], identity=g["identity"], style=g["style"], color=g["color"])
+             for i, g in enumerate(demo_goals())]
+    gid = {g["key"]: i + 1 for i, g in enumerate(demo_goals())}
     habits = [HabitData(id=i + 1, title=h["title"], notes=h["notes"], start=h["start"], end=h["end"],
-                        color=h["color"], done=h["done"]) for i, h in enumerate(demo_habits(TODAY, rate_scale=scale))]
+                        color=h["color"], done=h["done"], goal_id=gid[h["goal"]])
+              for i, h in enumerate(demo_habits(TODAY, rate_scale=scale))]
     refs = [ReflectionData(id=i + 1, title=r["title"], day=r["date"], content=r["content"])
             for i, r in enumerate(demo_reflections(TODAY))]
-    return overview(habits, refs, TODAY)
+    return overview(habits, refs, TODAY, goals)
 
 
 def test_context_mentions_real_data():
@@ -23,6 +28,8 @@ def test_context_mentions_real_data():
     assert "Read 20 pages" in text
     assert "Steadier than I expected" in text
     assert "Sea state:" in text
+    assert "Become a runner (\"I am someone who moves every day\")" in text
+    assert "[goal: Read more books]" in text
     # 14 day marks per habit line
     line = next(l for l in text.splitlines() if l.startswith("- Morning run"))
     assert len(line.rsplit(" ", 1)[1]) == 14
@@ -43,6 +50,28 @@ def test_local_nudges_are_short_and_present(hour, scale):
     assert all(len(t) < 160 for t in tips)
 
 
+def test_local_nudges_mention_goals():
+    tips = c.local_nudges(demo_overview(), 10)
+    titles = [g["title"] for g in demo_overview()["goals"]]
+    assert any(any(t in tip for t in titles) for tip in tips)
+
+
+def test_local_nudges_without_goals():
+    ov = overview([], [], TODAY, [])
+    assert "goal" in c.local_nudges(ov, 10)[0]
+
+
+def test_parse_tips_strips_list_markers_only():
+    reply = (
+        "1. Log your run before class today, it keeps the runner anchor dropping.\n"
+        "- 20 pages tonight gets Read more books past 300 m.\n\nok"
+    )
+    assert c.parse_tips(reply) == [
+        "Log your run before class today, it keeps the runner anchor dropping.",
+        "20 pages tonight gets Read more books past 300 m.",
+    ]
+
+
 def test_storm_gets_a_gentle_tip():
     ov = demo_overview(0.1)
     assert ov["summary"]["sea_state"] == "storm"
@@ -52,7 +81,8 @@ def test_storm_gets_a_gentle_tip():
 def test_nudge_key_changes_with_progress():
     ov = demo_overview()
     k1 = c.nudge_key(ov, 10, "seal", "Pip")
-    ov["habits"][3]["done_today"] = True
+    habit = next(h for h in ov["habits"] if h["due_today"] and not h["done_today"])
+    habit["done_today"] = True
     assert c.nudge_key(ov, 10, "seal", "Pip") != k1
 
 

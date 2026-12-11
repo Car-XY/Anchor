@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
 
 from flask import Flask, abort, jsonify, request, send_from_directory
 from flask_wtf.csrf import CSRFError
@@ -43,9 +44,11 @@ def create_app(config: type[Config] = Config) -> Flask:
     register_cli(app)
 
     with app.app_context():
-        # makes the tables on first run. for schema changes after that use
-        # flask db migrate + flask db upgrade
+        # makes missing tables, then adds the columns older databases don't have yet
+        from .schema import upgrade
+
         db.create_all()
+        upgrade()
 
     @app.errorhandler(ApiError)
     def _api_error(err: ApiError):
@@ -73,7 +76,8 @@ def create_app(config: type[Config] = Config) -> Flask:
     def health():
         return jsonify(ok=True)
 
-    # serve the built frontend
+    # serve the built frontend (and the install manifest with the type browsers expect)
+    mimetypes.add_type("application/manifest+json", ".webmanifest")
     dist = app.config["FRONTEND_DIST"]
 
     @app.get("/", defaults={"path": ""})
@@ -86,6 +90,8 @@ def create_app(config: type[Config] = Config) -> Flask:
             if path.startswith("assets/"):  # vite hashes these names so they can be cached forever
                 resp.cache_control.max_age = 31536000
                 resp.cache_control.immutable = True
+            elif path == "sw.js":  # the service worker has to update as soon as a new build ships
+                resp.cache_control.no_cache = True
             return resp
         if (dist / "index.html").is_file():
             resp = send_from_directory(dist, "index.html")

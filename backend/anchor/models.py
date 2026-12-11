@@ -8,6 +8,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .extensions import db
 
 ANIMALS = ("seal", "fish", "shark", "turtle", "octopus")
+ANCHOR_STYLES = ("classic", "navy", "mushroom", "grapnel", "danforth", "plough")
+GOAL_STATUSES = ("active", "paused", "completed", "archived")
+CHEERS = ("wave", "anchor", "star", "fire")
 
 
 def utcnow() -> datetime:
@@ -31,11 +34,17 @@ class User(db.Model):
     # companion settings
     companion_animal: Mapped[str] = mapped_column(String(16), default="seal")
     companion_name: Mapped[str] = mapped_column(String(32), default="Pip")
-    companion_roam: Mapped[bool] = mapped_column(default=True)
+    # off by default: a companion chasing the cursor covered nav labels and form fields in testing
+    companion_roam: Mapped[bool] = mapped_column(default=False)
     # last tip, so we don't call the model on every page load
     nudge_key: Mapped[str | None] = mapped_column(String(64))
     nudge_text: Mapped[str | None] = mapped_column(Text)
+    # shared with friends so they can add you to their crew (leaderboard)
+    crew_code: Mapped[str | None] = mapped_column(String(12), unique=True, index=True)
 
+    goals: Mapped[list[Goal]] = relationship(
+        back_populates="user", cascade="all, delete-orphan", order_by="Goal.position, Goal.id"
+    )
     habits: Mapped[list[Habit]] = relationship(
         back_populates="user", cascade="all, delete-orphan", order_by="Habit.id"
     )
@@ -61,19 +70,55 @@ class User(db.Model):
         }
 
 
+class Goal(db.Model):
+    """an anchored goal: who you want to be. habits hang off it"""
+
+    __tablename__ = "goals"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(80))
+    identity: Mapped[str] = mapped_column(String(160), default="")  # "I am someone who..."
+    style: Mapped[str] = mapped_column(String(16), default="classic")
+    colour: Mapped[str] = mapped_column(String(7), default="#5EC8E5")
+    position: Mapped[int] = mapped_column(default=0)
+    # active, paused (habits rest, nothing is due), completed (on the trophy shelf) or archived (hidden)
+    status: Mapped[str] = mapped_column(String(12), default="active", server_default="active")
+    completed_on: Mapped[date | None]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    user: Mapped[User] = relationship(back_populates="goals")
+    habits: Mapped[list[Habit]] = relationship(
+        back_populates="goal", cascade="all", passive_deletes=True, order_by="Habit.id"
+    )
+
+
 class Habit(db.Model):
     __tablename__ = "habits"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    # nullable only so older databases can be upgraded in place (see schema.py). the api always sets it
+    goal_id: Mapped[int | None] = mapped_column(ForeignKey("goals.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(120))
     description: Mapped[str] = mapped_column(Text, default="")
     start_date: Mapped[date]
     end_date: Mapped[date | None]
     colour: Mapped[str] = mapped_column(String(7), default="#5EC8E5")
+    # weekdays it's scheduled on: bit 0 = Monday ... bit 6 = Sunday. 127 = every day
+    days: Mapped[int] = mapped_column(default=127, server_default="127")
+    # flexible schedule: this many times a week, any days (overrides days when set)
+    per_week: Mapped[int | None]
+    # quantity target, like 20 (pages) or 8 (glasses). a day with less gets partial credit
+    target: Mapped[int | None]
+    unit: Mapped[str] = mapped_column(String(24), default="", server_default="")
+    # a daily reminder, "HH:MM" in the user's time, shown as an OS notification
+    remind_at: Mapped[str | None] = mapped_column(String(5))
+    position: Mapped[int] = mapped_column(default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     user: Mapped[User] = relationship(back_populates="habits")
+    goal: Mapped[Goal | None] = relationship(back_populates="habits")
     logs: Mapped[list[HabitLog]] = relationship(
         back_populates="habit", cascade="all, delete-orphan", passive_deletes=True
     )
@@ -91,6 +136,8 @@ class HabitLog(db.Model):
     id: Mapped[int] = mapped_column(primary_key=True)
     habit_id: Mapped[int] = mapped_column(ForeignKey("habits.id", ondelete="CASCADE"))
     completed_on: Mapped[date]
+    # how much was done, for habits with a quantity target. None means fully done
+    amount: Mapped[int | None]
 
     habit: Mapped[Habit] = relationship(back_populates="logs")
 
@@ -98,6 +145,37 @@ class HabitLog(db.Model):
         UniqueConstraint("habit_id", "completed_on", name="uq_habit_logs_habit_day"),
         Index("ix_habit_logs_habit_day", "habit_id", "completed_on"),
     )
+
+
+class CrewLink(db.Model):
+    """one row per direction, so a friendship is two rows"""
+
+    __tablename__ = "crew_links"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    friend_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "friend_id", name="uq_crew_links_pair"),
+        CheckConstraint("user_id <> friend_id", name="not_self"),
+    )
+
+
+class Cheer(db.Model):
+    """a crewmate's encouragement. one of each kind per pair per day"""
+
+    __tablename__ = "cheers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    from_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    to_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(12))
+    day: Mapped[date]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    __table_args__ = (UniqueConstraint("from_id", "to_id", "day", name="uq_cheers_pair_day"),)
 
 
 class Reflection(db.Model):
@@ -108,6 +186,8 @@ class Reflection(db.Model):
     title: Mapped[str] = mapped_column(String(160))
     entry_date: Mapped[date]
     content: Mapped[str] = mapped_column(Text)
+    mood: Mapped[int | None]  # 1 (rough) .. 5 (great)
+    tags: Mapped[str] = mapped_column(String(200), default="", server_default="")  # comma separated
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     user: Mapped[User] = relationship(back_populates="reflections")

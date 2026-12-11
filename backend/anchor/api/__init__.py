@@ -49,10 +49,10 @@ def colour(data: dict, key: str = "color") -> str:
     return value.upper()
 
 
-def overview_response(status: int = 200):
+def overview_response(status: int = 200, **extra):
     """writes send back the updated overview so the frontend doesn't recalc anything"""
-    return jsonify(build_overview(current_user())), status
+    return jsonify({**build_overview(current_user()), **extra}), status
 
 
 # importing these registers their routes on bp
-from . import account, companion, habits, reflections  # noqa: E402,F401
+from . import account, companion, crew, goals, habits, reflections  # noqa: E402,F401

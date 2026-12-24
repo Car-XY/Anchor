@@ -72,6 +72,8 @@ def _start_session(user: User):
 def get_session():
     """current user + a csrf token for the frontend to send back on POST/PATCH/DELETE"""
     user = current_user()
+    if user:
+        session.modified = True  # opening the app restarts the 30 days (see config.py)
     return jsonify(user=user.to_dict() if user else None, csrf=generate_csrf())
 
 

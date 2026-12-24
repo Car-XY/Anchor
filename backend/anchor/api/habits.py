@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 
 from ..auth import ApiError, current_user, login_required
 from ..extensions import db
@@ -119,6 +120,14 @@ def delete_habit(habit_id: int):
     return overview_response()
 
 
+def _commit_log() -> None:
+    """a double tap can send the same tick twice at once. the day is only stored once, so the second is a no-op"""
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+
+
 @bp.put("/habits/<int:habit_id>/logs/<day>")
 @login_required
 def set_log(habit_id: int, day: str):
@@ -143,7 +152,7 @@ def set_log(habit_id: int, day: str):
             db.session.add(HabitLog(habit_id=habit.id, completed_on=on, amount=amount))
         else:
             existing.amount = amount
-        db.session.commit()
+        _commit_log()
         return overview_response()
     done = bool(data.get("done"))
     if done and existing is None:
@@ -152,7 +161,7 @@ def set_log(habit_id: int, day: str):
         existing.amount = habit.target  # ticking a partial day fills it up
     elif not done and existing is not None:
         db.session.delete(existing)
-    db.session.commit()
+    _commit_log()
     return overview_response()
 
 

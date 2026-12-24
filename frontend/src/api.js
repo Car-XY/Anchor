@@ -41,13 +41,19 @@ function soften(v) {
   return v;
 }
 
+// get a token that matches the current cookie first: another tab may have changed it since this page loaded
+async function signIn(path, data) {
+  await request('GET', '/session');
+  return request('POST', path, data);
+}
+
 const tz = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 export const api = {
   session: () => request('GET', '/session'),
-  login: (username, password) => request('POST', '/auth/login', { username, password, timezone: tz() }),
+  login: (username, password) => signIn('/auth/login', { username, password, timezone: tz() }),
   register: (username, password, confirmation) =>
-    request('POST', '/auth/register', { username, password, confirmation, timezone: tz() }),
+    signIn('/auth/register', { username, password, confirmation, timezone: tz() }),
   logout: () => request('POST', '/auth/logout', {}),
 
   overview: () => request('GET', '/overview'),

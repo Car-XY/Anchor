@@ -27,6 +27,9 @@ class Config:
 
     # flask's normal signed cookie sessions (no more flask_session folder)
     PERMANENT_SESSION_LIFETIME = timedelta(days=30)
+    # flask re-sends the cookie on every response by default. a slow one (the companion's tip) that
+    # finished after logging out then put the old login back. GET /api/session renews it instead
+    SESSION_REFRESH_EACH_REQUEST = False
     SESSION_COOKIE_SAMESITE = "Lax"
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SECURE = os.environ.get("SESSION_COOKIE_SECURE", "").lower() in {"1", "true", "yes"}

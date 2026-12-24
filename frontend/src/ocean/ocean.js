@@ -235,9 +235,10 @@ export function createOcean(canvas, { reducedMotion = false } = {}) {
     }
   }
 
+  let quality = 1;
   function resize() {
     // render at about half res. it's blurry water anyway and it saves a lot of gpu
-    const scale = Math.min(window.devicePixelRatio || 1, 1) * (innerWidth > 1400 ? 0.5 : 0.6);
+    const scale = Math.min(window.devicePixelRatio || 1, 1) * (innerWidth > 1400 ? 0.5 : 0.6) * quality;
     const w = Math.max(1, Math.round(innerWidth * scale));
     const h = Math.max(1, Math.round(innerHeight * scale));
     if (canvas.width !== w || canvas.height !== h) {
@@ -299,11 +300,28 @@ export function createOcean(canvas, { reducedMotion = false } = {}) {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
+  // adaptive quality: if frames keep arriving late (a weak or software GPU), render the water at
+  // a lower resolution, down to a floor. it's soft, blurry water, so the drop is hard to see
+  let slow = 0, sampled = 0;
+  function adapt(gap) {
+    if (quality <= 0.4 || document.hidden) return;
+    sampled++;
+    if (gap > 70) slow++;
+    if (sampled >= 45) {
+      if (slow / sampled > 0.5) {
+        quality = Math.max(0.4, quality * 0.7);
+        resize();
+      }
+      slow = sampled = 0;
+    }
+  }
+
   function frame(now) {
     raf = requestAnimationFrame(frame);
     const dt = Math.min((now - (last || now)) / 1000, 0.1);
     // ~30fps, it's just a background
     if (now - last < 32 && !needsFrame) return;
+    if (last && now - last < 1000) adapt(now - last);
     last = now;
     const k = 1 - Math.exp(-dt * 0.9);
     let settling = false;

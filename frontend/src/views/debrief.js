@@ -116,7 +116,8 @@ function draw({ typing = false } = {}) {
       ? `<div class="msg assistant"><p>Hi, I'm ${esc(c.name)}. I can see your goals, habits, streaks and journal. Tell me how today went, or pick one of the prompts below.</p></div>`
       : `<div class="empty max-w-[56ch]">
            <p class="text-xl font-extrabold tracking-[-0.02em] text-ink">${esc(c.name)} isn't connected yet</p>
-           <p>The debrief chat uses OpenRouter. Add your key as <code>OPENROUTER_API_KEY</code> in the <code>.env</code> file at the project root, then restart Anchor. Until then, ${esc(c.name)} still gives tips from your data while swimming around.</p>
+           <p>Chat isn't switched on for this Anchor yet. Until it is, ${esc(c.name)} still shares tips from your goals and habits while swimming around.</p>
+           <p class="text-[13px] text-faint">Running Anchor yourself? Add an OpenRouter key as <code>OPENROUTER_API_KEY</code> in <code>.env</code> and restart.</p>
          </div>`;
   }
   if (typing) html += '<div class="msg assistant typing" aria-label="Typing"><span></span><span></span><span></span></div>';

@@ -213,7 +213,7 @@ function cell(ov, info, inMonth) {
   ]
     .filter(Boolean)
     .join(', ');
-  const tint = rate != null && when !== 'future' ? Math.round(6 + rate * 26) : 0;
+  const tint = rate && when !== 'future' ? Math.round(6 + rate * 26) : 0; // nothing held, no shade
 
   return `<button type="button" role="gridcell" class="${cls.join(' ')}" data-d="${d}" style="--tint:${tint}%" tabindex="${d === selected ? 0 : -1}" aria-selected="${d === selected}" aria-label="${esc(label)}">
     <span class="n num">${date.getDate()}</span>
@@ -327,7 +327,8 @@ async function onClick(e) {
     return select(want);
   }
   if (e.target.closest('[data-today]')) return select(state.overview.today);
-  const tick = e.target.closest('.tick[data-h]');
+  // the name toggles too, not just the 18px circle
+  const tick = e.target.closest('.tick[data-h]') ?? e.target.closest('.cal-habit:not(.plan)')?.querySelector('.tick[data-h]');
   if (tick) return toggle(Number(tick.dataset.h));
 }
 
@@ -381,8 +382,10 @@ function onKey(e) {
   let d = null;
   if (moves[e.key]) d = addDays(selected, moves[e.key]);
   else if (e.key === 'PageUp' || e.key === 'PageDown') {
+    // same day next/previous month, clamped to that month's length
     const m = addMonths(month, e.key === 'PageUp' ? -1 : 1);
-    d = `${m.slice(0, 8)}01`;
+    const last = new Date(parse(m).getFullYear(), parse(m).getMonth() + 1, 0).getDate();
+    d = `${m.slice(0, 8)}${String(Math.min(parse(selected).getDate(), last)).padStart(2, '0')}`;
   } else if (e.key === 'Home') d = addDays(selected, -((parse(selected).getDay() - WEEK_START + 7) % 7));
   else if (e.key === 'End') d = addDays(selected, 6 - ((parse(selected).getDay() - WEEK_START + 7) % 7));
   if (!d) return;

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from functools import wraps
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -80,6 +81,9 @@ def register():
     username, password, data = _credentials()
     if len(username) > 64:
         raise ApiError("Usernames can be up to 64 characters.", field="username")
+    # crewmates see your username on their leaderboard, so keep it to letters, numbers and . _ -
+    if not re.fullmatch(r"[\w.\-]+", username):
+        raise ApiError("Use letters, numbers, dots, dashes or underscores in your username (no spaces).", field="username")
     if len(password) < 8:
         raise ApiError("Use at least 8 characters for your password.", field="password")
     if password != (data.get("confirmation") or ""):

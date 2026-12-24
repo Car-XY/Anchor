@@ -38,9 +38,12 @@ def _int(data: dict, key: str, label: str, lo: int, hi: int) -> int | None:
     if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
         raise ApiError(f"The {label} needs to be a number.", field=key)
     try:
-        value = int(raw)
+        number = float(raw)
     except ValueError:
         raise ApiError(f"The {label} needs to be a number.", field=key)
+    if number != int(number):
+        raise ApiError(f"The {label} needs to be a whole number.", field=key)
+    value = int(number)
     if not lo <= value <= hi:
         raise ApiError(f"The {label} needs to be between {lo} and {hi}.", field=key)
     return value
@@ -86,10 +89,22 @@ def get_overview():
     return overview_response()
 
 
+def _no_duplicate(fields: dict, habit_id: int | None = None) -> None:
+    """two habits with the same name under one goal can't be told apart anywhere in the app"""
+    clash = select(Habit.id).where(
+        Habit.goal_id == fields["goal_id"], func.lower(Habit.title) == fields["title"].lower()
+    )
+    if habit_id is not None:
+        clash = clash.where(Habit.id != habit_id)
+    if db.session.scalar(clash.limit(1)):
+        raise ApiError(f"This goal already has a habit called \u201c{fields['title']}\u201d.", field="title")
+
+
 @bp.post("/habits")
 @login_required
 def create_habit():
     fields = _fields(body())
+    _no_duplicate(fields)
     last = db.session.scalar(select(func.max(Habit.position)).where(Habit.goal_id == fields["goal_id"]))
     db.session.add(Habit(user_id=current_user().id, position=(last or 0) + 1, **fields))
     db.session.commit()
@@ -100,7 +115,9 @@ def create_habit():
 @login_required
 def update_habit(habit_id: int):
     habit = _own_habit(habit_id)
-    for key, value in _fields(body()).items():
+    fields = _fields(body())
+    _no_duplicate(fields, habit.id)
+    for key, value in fields.items():
         setattr(habit, key, value)
     # if the dates got narrower, delete logs that are now outside them
     outside = HabitLog.completed_on < habit.start_date

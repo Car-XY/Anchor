@@ -114,7 +114,11 @@ def export_data():
 def delete_account():
     """{"password": "..."}: deletes the account and everything in it"""
     user = current_user()
-    _check_password(user, body())
+    data = body()
+    _check_password(user, data)
+    if data.get("check_only"):
+        # lets the app check the password before it asks "are you sure?"
+        return jsonify(ok=True, checked=True)
     # crew links and cheers point at you from other accounts too
     db.session.execute(delete(CrewLink).where(or_(CrewLink.user_id == user.id, CrewLink.friend_id == user.id)))
     db.session.execute(delete(Cheer).where(or_(Cheer.from_id == user.id, Cheer.to_id == user.id)))

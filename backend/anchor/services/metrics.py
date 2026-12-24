@@ -167,6 +167,19 @@ def hold_rate(habits: Iterable[HabitData], today: date, days: int) -> float | No
     return held / due if due else None
 
 
+def days_counted(habits: Iterable[HabitData], today: date, days: int) -> int:
+    """how many of the last `days` days actually had something due (and so count towards the sea)"""
+    habits = list(habits)
+    n = 0
+    for offset in range(days):
+        day = today - timedelta(days=offset)
+        due = [h for h in habits if h.is_due(day)]
+        if offset == 0:
+            due = [h for h in due if day in h.done]
+        n += bool(due)
+    return n
+
+
 def sea_state(rate: float | None) -> str:
     if rate is None or rate >= CALM_AT:
         return "calm"
@@ -319,6 +332,7 @@ def overview(
         "zones": [{"key": k, "name": n, "from": m} for k, n, m in ZONES],
         "summary": {
             "hold_rate_7": None if rate7 is None else round(rate7, 4),
+            "sea_days": days_counted(habits, today, 7),
             "sea_state": sea_state(rate7),
             "due_today": len(due),
             "done_today": len(done),

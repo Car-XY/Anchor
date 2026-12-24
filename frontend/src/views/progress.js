@@ -2,6 +2,8 @@ import { api } from '../api.js';
 import { anchorSvg, orbit } from '../anchors/anchors.js';
 import { $, addDays, esc, fmt, inRange, isDue, parse, pct, plural } from '../lib/util.js';
 import { liveGoals, metres, setState, state } from '../state.js';
+import { flourishFor, tierFor } from '../lib/progression.js';
+import { shipSvg } from '../scene/ships.js';
 import { toast } from '../ui/feedback.js';
 
 const CHALLENGER = 10935;
@@ -98,7 +100,7 @@ function renderDeep(ov) {
         .map((g) => {
           const y = yFor(g.depth, zones);
           return `<button class="deep-col" style="height:${height}px" data-open-goal="${g.id}" title="${esc(g.title)}: ${metres(g.depth)}. Open on Today">
-            <span class="boat">${boat(g.color)}</span>
+            <span class="boat">${shipSvg(g.color, { style: g.style, tier: tierFor(g.depth), flourish: flourishFor(g.streak), uid: `prog${g.id}`, width: 88 })}</span>
             <span class="name">${esc(g.title)}</span>
             <span class="chainline" style="top:${TOP - 4}px;height:${Math.max(0, y - TOP + 4)}px"></span>
             <span class="drop" style="--c:${g.color};top:${y - 6}px">${anchorSvg(g.style, g.color, { size: 38, shadow: false })}<span class="lbl num">${metres(g.depth)}</span></span>
@@ -111,15 +113,6 @@ function renderDeep(ov) {
       <div class="deep-axis" style="height:${height}px"><div style="top:0;height:${TOP}px;color:#0e2a3f"><b>Surface</b><span>0 m</span></div>${axis}</div>
       <div class="deep-cols">${cols}</div>
     </div>`;
-}
-
-function boat(color) {
-  return `<svg width="64" height="44" viewBox="0 0 64 44" aria-hidden="true">
-    <path d="M30 4V31" stroke="#7a5536" stroke-width="2.5" stroke-linecap="round"/>
-    <path d="M32 6L32 29L50 29Q46 15 32 6Z" fill="#fffdf6"/><path d="M28 9L28 29L16 29Q20 18 28 9Z" fill="#f3ebdd"/>
-    <path d="M30 3L40 6L30 9Z" fill="${color}"/>
-    <path d="M4 30L60 28Q57 38 48 42L14 42Q6 38 4 30Z" fill="#2e3a45"/><path d="M4.5 32L59.5 30L59 33L5 35Z" fill="${color}"/>
-  </svg>`;
 }
 
 function renderGoals(ov) {
@@ -160,7 +153,7 @@ function renderLog(ov) {
   for (let d = first; d <= last; d = addDays(d, 1)) days.push(d);
   const todayIdx = days.indexOf(today);
 
-  let o = `<div class="tl" role="grid" aria-label="Logbook" style="--n:${days.length}"><div class="lab blank"></div>`;
+  let o = `<div class="tl" role="group" aria-label="Logbook. Use the arrow keys to move between days and habits." style="--n:${days.length}"><div class="lab blank"></div>`;
   days.forEach((d, i) => {
     const date = parse(d);
     o += `<div class="mh">${i === 0 || date.getDate() === 1 ? date.toLocaleDateString(undefined, { month: 'short' }) : ''}</div>`;
@@ -193,7 +186,7 @@ function renderLog(ov) {
         if (held && prev && done.has(prev)) cls += ' join';
         const label = `${h.title}, ${fmt(d)}: ${held ? 'held' : part ? `${amount} of ${h.target}${h.unit ? ` ${h.unit}` : ''}` : rest ? 'rest day' : d === today ? 'not yet' : 'missed'}`;
         // real buttons, so the logbook works from the keyboard too
-        o += `<button type="button" class="${cls}" style="--c:${h.color}${part ? `;--p:${part}%` : ''}" data-h="${h.id}" data-d="${d}" data-col="${i}" title="${esc(label)}" aria-label="${esc(label)}" aria-pressed="${held}"><i></i></button>`;
+        o += `<button type="button" class="${cls}" style="--c:${h.color}${part ? `;--p:${part}%` : ''}" data-h="${h.id}" data-d="${d}" data-col="${i}" tabindex="-1" title="${esc(label)}" aria-label="${esc(label)}" aria-pressed="${held}"><i></i></button>`;
       });
     }
   }
@@ -210,9 +203,44 @@ function renderLog(ov) {
   const sc = $('[data-scroll]', root);
   const keep = sc.scrollLeft;
   sc.innerHTML = o;
+  // one tab stop for the whole logbook (today's cell, or the latest one), arrows move inside it
+  const cells = [...sc.querySelectorAll('.c.can')];
+  const home = cells.find((c) => c.dataset.d === today) ?? cells.at(-1);
+  if (home) home.tabIndex = 0;
+  if (!sc.dataset.keys) {
+    sc.dataset.keys = '1';
+    sc.addEventListener('keydown', onLogKey);
+  }
   const labelW = innerWidth <= 820 ? 130 : 190;
   sc.scrollLeft = scrolled ? keep : Math.max(0, labelW + todayIdx * 30 - sc.clientWidth * 0.7);
   scrolled = true;
+}
+
+function onLogKey(e) {
+  const cell = e.target.closest?.('.c.can');
+  if (!cell) return;
+  const sc = e.currentTarget;
+  const all = [...sc.querySelectorAll('.c.can')];
+  const rows = [...new Set(all.map((c) => c.dataset.h))];
+  let next = null;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    const row = all.filter((c) => c.dataset.h === cell.dataset.h);
+    next = row[row.indexOf(cell) + (e.key === 'ArrowLeft' ? -1 : 1)];
+  } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    const step = e.key === 'ArrowUp' ? -1 : 1;
+    for (let r = rows.indexOf(cell.dataset.h) + step; r >= 0 && r < rows.length && !next; r += step) {
+      next = all.find((c) => c.dataset.h === rows[r] && c.dataset.d === cell.dataset.d);
+    }
+  } else if (e.key === 'Home' || e.key === 'End') {
+    const row = all.filter((c) => c.dataset.h === cell.dataset.h);
+    next = e.key === 'Home' ? row[0] : row.at(-1);
+  }
+  if (!next) return;
+  e.preventDefault();
+  all.forEach((c) => (c.tabIndex = -1));
+  next.tabIndex = 0;
+  next.focus();
+  next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 async function onLogClick(e) {

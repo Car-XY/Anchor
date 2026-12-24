@@ -98,15 +98,16 @@ function draw({ animate = false } = {}) {
   const solo = rows.length === 1;
   $('[data-board-rows]', root).innerHTML =
     rows
-      .map((r, i) => {
-        const rank = i + 1;
+      .map((r, i, all) => {
+        // equal scores share a rank (1, 2, 2, 4)
+        const rank = all.findIndex((o) => o[board] === r[board]) + 1;
         const medal = !solo && rank <= 3 && r[board] > 0;
         return `<div class="lb-row${r.you ? ' you' : ''}">
           <span class="lb-rank${medal ? ` r${rank}` : ''}">${rank}</span>
           <span class="lb-av">${animalSvg(r.animal, 'calm')}</span>
           <div class="min-w-0">
             <div class="lb-name truncate text-[16px] font-bold tracking-[-0.01em]">${esc(r.username)} ${r.you ? '<span class="tag you">You</span>' : ''}</div>
-            <div class="truncate text-[12.5px] text-faint">${r.goals} ${r.goals === 1 ? 'anchor' : 'anchors'} · deepest in the ${esc(r.zone)}${r.today ? ` · +${r.today} m today` : ''}</div>
+            <div class="text-[12.5px] leading-snug text-faint">${r.goals ? `${r.goals} ${r.goals === 1 ? 'anchor' : 'anchors'} · deepest in the ${esc(r.zone)}` : 'No anchors yet'}${r.today ? ` · +${r.today} m today` : ''}</div>
             ${r.you ? '' : `<div class="cheers mt-1.5" role="group" aria-label="Cheer on ${esc(r.username)}">${Object.entries(CHEERS).map(([k, [icon, label]]) => `<button type="button" class="cheer-btn" data-cheer="${r.id}" data-kind="${k}" aria-pressed="${r.cheered === k}" title="${label}" aria-label="${label}, to ${esc(r.username)}">${icon}</button>`).join('')}</div>`}
           </div>
           <div class="bar" style="--c:${r.you ? 'var(--accent)' : 'var(--sea)'}"><i style="width:${(r[board] / max) * 100}%"></i></div>

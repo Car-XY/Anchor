@@ -8,12 +8,18 @@
 // the camera pans back up to the ship, which hoists its pennant up the mast to show the goal
 // is set for the day.
 import { anchorParts, shade, tone } from '../anchors/anchors.js';
+import { flourishFor, tierFor } from '../lib/progression.js';
+import { bandOf, creatureDefs, seaLife } from './creatures.js';
+import { DAY_BALL_HIDDEN, ship } from './ships.js';
+
+export { shipSvg } from './ships.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const W = 600;
 const DEFAULT_VIEW_H = 440;
 const WORLD_H = 1200;
 const SURFACE = 214;
+const SUN = { dawn: [62, 176, '#ffb36b'], day: [482, 72, '#ffe17a'], dusk: [530, 168, '#ff9a5c'] };
 const FLOOR = 1142; // top of the sand under the anchor
 const AX = 428; // the anchor hangs under the hawse pipe at the bow
 const SCALE = 0.9;
@@ -23,7 +29,7 @@ const FLOOR_Y = FLOOR - 103 * SCALE; // ring height when it's resting on the san
 const PARTIAL = 0.86; // partly done never quite reaches the floor
 const PIVOT = { x: 295, y: 202 }; // the ship rocks around this point
 const HAWSE = { x: AX, y: 174 }; // where the chain leaves the bow
-const CAM_TOP = -46; // the camera can rise a little above the masthead, so the depth pill over the scene doesn't hide the pennant
+const CAM_TOP = -66; // the camera can rise a little above the masthead, so the depth pill over the scene doesn't hide the pennant or the topmast lantern
 const SWAY = { calm: 1.6, open: 3.5, storm: 7 }; // degrees of rock
 const ROCK = { calm: 1.3, open: 1.7, storm: 2.3 }; // how fast it rocks
 
@@ -102,6 +108,7 @@ const STATIC = (id) => `
     <rect x="-300" y="${SURFACE}" width="1200" height="${RAY_LEN + 40}" fill="url(#${id}-rayfade)"/>
   </mask>
   <radialGradient id="${id}-glow"><stop offset="0" stop-color="#fff6c8" stop-opacity=".9"/><stop offset="1" stop-color="#fff6c8" stop-opacity="0"/></radialGradient>
+  ${creatureDefs(id)}
 </defs>
 <g class="world">
   <rect x="-10" y="-400" width="${W + 20}" height="${SURFACE + 420}" fill="url(#${id}-sky)"/>
@@ -123,116 +130,6 @@ const STATIC = (id) => `
   <g data-part="anchor"><g data-part="swing"><g class="shake"><g data-part="anchor-art" transform="scale(${SCALE})"></g></g></g></g>
   <g data-part="fx"></g>
 </g>`;
-
-// light on the boat by time of day. key is the colour the shiny edges catch,
-// tint and amt pull every surface toward the sky (night sinks it into blue shadow)
-const LIGHT = {
-  dawn: { key: '#ffe6d2', tint: '#ffb88f', amt: 0.1 },
-  day: { key: '#ffffff', tint: '#ffffff', amt: 0 },
-  dusk: { key: '#ffd0aa', tint: '#f08a63', amt: 0.14 },
-  night: { key: '#bcd0f4', tint: '#0b1c3a', amt: 0.46 },
-};
-const STORM_LIGHT = { key: '#e4edf5', tint: '#5d6f80', amt: 0.24 };
-// the pennant is lowered down the mast, out of sight, until the anchor is set. then it's hoisted
-// to the masthead
-const DAY_BALL_HIDDEN = 'translate(0, 92px)';
-
-// mix a colour toward another. hex is mixed here, anything else (like var(--accent)) via color-mix
-function tint(c, to, t) {
-  if (!t) return c;
-  if (!/^#[0-9a-f]{6}$/i.test(String(c))) return `color-mix(in oklab, ${c}, ${to} ${Math.round(t * 100)}%)`;
-  const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
-  const [a, b] = [rgb(c), rgb(to)];
-  return `#${a.map((v, i) => Math.round(v + (b[i] - v) * t).toString(16).padStart(2, '0')).join('')}`;
-}
-
-let vessels = 0; // the ship is redrawn when the light changes, and gradient ids have to stay unique
-
-// the ship: a steel hull with a polished sheen, chrome fittings and soft canvas sails, drawn the
-// same way as the anchors and the companion: smooth shaded pieces with a thin deeper-toned outline
-function ship(color, { tod = 'day', sea = 'calm', ball = false, uid = 'sc' } = {}) {
-  const id = `${uid}v${++vessels}-`;
-  const L = tod === 'night' ? LIGHT.night : sea === 'storm' ? STORM_LIGHT : LIGHT[tod] || LIGHT.day;
-  const lit = (c) => tint(c, L.tint, L.amt);
-  const hi = (c, t) => tint(c, L.key, t); // a surface catching the light
-  const night = tod === 'night';
-  const hull = lit('#1f4a7a');
-  const steel = lit('#b4c1ce');
-  const cloth = lit('#fffaf0');
-  const cream = lit('#f6eedf');
-  const goal = lit(color);
-  const ink = tone(hull, -0.62);
-  const url = (k) => `url(#${id}${k})`;
-  const stops = (list) => list.map(([o, c, a]) => `<stop offset="${o}" style="stop-color:${c}${a == null ? '' : `;stop-opacity:${a}`}"/>`).join('');
-  // a polished bar: bright edge, body colour, dark core, a little bounced light on the far edge
-  const metal = (c) => stops([[0, hi(c, 0.55)], [0.2, hi(c, 0.2)], [0.5, c], [0.82, tone(c, -0.34)], [1, tone(c, -0.12)]]);
-  const lin = (k, list, xy = 'x1="0" y1="0" x2="0" y2="1"', extra = '') => `<linearGradient id="${id}${k}" ${xy} ${extra}>${list}</linearGradient>`;
-  const rad = (k, list, cx = 0.35, cy = 0.3, r = 0.75) => `<radialGradient id="${id}${k}" cx="${cx}" cy="${cy}" r="${r}">${list}</radialGradient>`;
-  const sheer = (x) => 164 - ((x - 136) * 10) / 318; // the deck edge, falling slightly toward the bow
-  const HULL = 'M136 164L454 154Q448 196 404 224L188 224Q148 206 136 164Z';
-  const glass = night
-    ? stops([[0, '#fff6d0'], [0.5, '#ffd27a'], [1, '#d98f38']]) // cabin lights on after dark
-    : stops([[0, hi(lit('#d8f2ff'), 0.6)], [0.45, lit('#8fcdea')], [1, lit('#2f6c96')]]);
-  const port = (x, y, r) =>
-    (night ? `<circle cx="${x}" cy="${y}" r="${r * 2.6}" fill="${url('lamp')}"/>` : '') +
-    `<circle cx="${x}" cy="${y}" r="${r + 1.6}" fill="${url('rim')}" stroke="${ink}" stroke-width=".8"/>` +
-    `<circle cx="${x}" cy="${y}" r="${r}" fill="${url('glass')}"/>` +
-    `<circle cx="${x - r * 0.38}" cy="${y - r * 0.4}" r="${r * 0.3}" fill="#fff" opacity=".85"/>`;
-  const post = (x, h) => `<path d="M${x} ${sheer(x) + 2}V${(sheer(x) - h).toFixed(1)}"/>`;
-
-  return `
-  <defs>
-    ${lin('hull', stops([[0, hi(hull, 0.5)], [0.07, hi(hull, 0.16)], [0.2, hull], [0.52, tone(hull, -0.26)], [0.86, tone(hull, -0.5)], [1, tone(hull, -0.32)]]), 'x1="0" y1="152" x2="0" y2="226"', 'gradientUnits="userSpaceOnUse"')}
-    ${lin('sheen', stops([[0, L.key, 0], [0.4, L.key, 0.3], [0.5, L.key, 0.06], [0.64, L.key, 0.15], [1, L.key, 0]]), 'x1="0" y1="174" x2="0" y2="204"', 'gradientUnits="userSpaceOnUse"')}
-    ${lin('goal', metal(goal))}
-    ${lin('mast', metal(steel), 'x1="0" y1="0" x2="1" y2="0"')}
-    ${lin('bar', metal(steel))}
-    ${lin('sail', stops([[0, tone(cloth, -0.1)], [0.3, cloth], [1, tone(cloth, -0.06)]]), 'x1="0" y1=".2" x2="1" y2="0"')}
-    ${lin('sail2', stops([[0, tone(cloth, -0.08)], [0.6, tone(cloth, -0.02)], [1, tone(cloth, -0.12)]]), 'x1="0" y1="0" x2="1" y2=".2"')}
-    ${lin('cabin', stops([[0, hi(cream, 0.4)], [0.45, cream], [1, tone(cream, -0.16)]]))}
-    ${rad('rim', stops([[0, hi(steel, 0.75)], [0.5, steel], [1, tone(steel, -0.48)]]))}
-    ${rad('glass', glass)}
-    ${rad('lamp', stops([[0, '#ffd27a', 0.5], [1, '#ffd27a', 0]]), 0.5, 0.5, 0.5)}
-    <clipPath id="${id}clip"><path d="${HULL}"/></clipPath>
-  </defs>
-  <g stroke-linejoin="round" stroke-linecap="round">
-    <path d="M323 44L452 157" stroke="${tone(steel, -0.3)}" stroke-width="1.3" opacity=".85"/>
-    <path d="M316 60L316 154L252 154Q274 108 316 60Z" fill="${url('sail2')}" stroke="${tone(cloth, -0.24)}" stroke-width="1.2"/>
-    <path d="M315 99L287 100.5M315 127L268 128" stroke="${tone(cloth, -0.2)}" stroke-width="1" opacity=".6"/>
-    <rect x="319" y="38" width="7" height="128" rx="3.5" fill="${url('mast')}" stroke="${tone(steel, -0.55)}" stroke-width=".9"/>
-    <g class="day-ball" data-part="ball" style="transform: ${ball ? 'translate(0, 0)' : DAY_BALL_HIDDEN}; opacity: ${ball ? 1 : 0}">
-      <path class="pennant" d="M325 40L358 48L325 56Z" fill="${url('goal')}" stroke="${tone(goal, -0.4)}" stroke-width=".9"/>
-    </g>
-    <circle cx="322.5" cy="38.5" r="3.8" fill="${url('rim')}" stroke="${ink}" stroke-width=".8"/>
-    <path d="M328 52L328 154L410 154Q394 98 328 52Z" fill="${url('sail')}" stroke="${tone(cloth, -0.24)}" stroke-width="1.2"/>
-    <path d="M328 138L405 138L410 154L328 154Z" fill="${url('goal')}" stroke="${tone(goal, -0.35)}" stroke-width=".9"/>
-    <path d="M330 140.2H403" stroke="${L.key}" stroke-width="1" opacity=".45"/>
-    <g transform="translate(344 92.5) scale(.25)">${anchorParts('classic', goal, { shadow: false })}</g>
-    <rect x="323" y="152.4" width="91" height="3.8" rx="1.9" fill="${url('bar')}" stroke="${tone(steel, -0.55)}" stroke-width=".7"/>
-    <g stroke-width="1.5" fill="none">
-      <path d="M396 ${(sheer(396) - 11).toFixed(1)}L436 ${(sheer(436) - 11).toFixed(1)}Q446 ${(sheer(446) - 11).toFixed(1)} 449 ${(sheer(449) - 2).toFixed(1)}" stroke="${hi(steel, 0.2)}"/>
-      <path d="M140 ${(sheer(140) - 2).toFixed(1)}Q141 ${(sheer(146) - 11).toFixed(1)} 148 ${(sheer(148) - 11).toFixed(1)}L182 ${(sheer(182) - 11).toFixed(1)}" stroke="${hi(steel, 0.2)}"/>
-      <g stroke="${steel}" stroke-width="1.3">${[400, 418, 436, 152, 168, 182].map((x) => post(x, 11)).join('')}</g>
-    </g>
-    <rect x="198" y="134" width="94" height="34" rx="8" fill="${url('cabin')}" stroke="${tone(cream, -0.38)}" stroke-width="1.1"/>
-    ${port(220, 152, 5.4)}${port(245, 152, 5.4)}${port(270, 152, 5.4)}
-    <rect x="189" y="126.5" width="112" height="12" rx="6" fill="${url('goal')}" stroke="${tone(goal, -0.45)}" stroke-width="1.1"/>
-    <path d="M196 129.4H294" stroke="${L.key}" stroke-width="1.3" opacity=".5"/>
-    <path d="${HULL}" fill="${url('hull')}" stroke="${ink}" stroke-width="3" paint-order="stroke"/>
-    <g clip-path="url(#${id}clip)">
-      <rect x="130" y="172" width="330" height="34" fill="${url('sheen')}"/>
-      <path d="M388 160L398 160L378 226L368 226Z" fill="${L.key}" opacity=".13"/>
-      <path d="M405 159L410 159L390 226L385 226Z" fill="${L.key}" opacity=".1"/>
-      <path d="M152 186Q300 178.5 446 172.5" stroke="${L.key}" stroke-width="1.4" opacity=".4" fill="none"/>
-    </g>
-    <path d="M137 169L453 159L451 168L139 178Z" fill="${url('goal')}"/>
-    <path d="M139 170.4L451 160.4" stroke="${L.key}" stroke-width="1" opacity=".55"/>
-    <path d="M139 164.6L451 154.6" stroke="${L.key}" stroke-width="1.3" opacity=".55"/>
-    ${[190, 222, 254, 286, 318].map((x, i) => port(x, 190 - i, 4.4)).join('')}
-    <circle cx="${AX}" cy="174" r="5.8" fill="${url('rim')}" stroke="${ink}" stroke-width=".8"/>
-    <circle cx="${AX}" cy="174.4" r="3.3" fill="#071019"/>
-  </g>`;
-}
 
 // one layer of rain: n drops scattered over a tile, plus the same drops one tile up and over,
 // sliding down the slant by exactly one tile per loop (see RAIN_TILE)
@@ -263,12 +160,6 @@ function starfish(x, y) {
     <circle cx="${x - 4}" cy="${y - 1}" r="2" fill="#1b1b1f"/><circle cx="${x + 4}" cy="${y - 1}" r="2" fill="#1b1b1f"/>
     <path d="M${x - 3} ${y + 4}q3 3 6 0" stroke="#1b1b1f" stroke-width="1.4" fill="none" stroke-linecap="round"/>
     <circle cx="${x - 9}" cy="${y - 6}" r="1.6" fill="#f4c86a"/><circle cx="${x + 10}" cy="${y + 4}" r="1.6" fill="#f4c86a"/>`;
-}
-
-function fish(color, stripe) {
-  return `<path d="M-16 0L-28 -9L-28 9Z" fill="${shade(color, -0.12)}"/><ellipse cx="0" cy="0" rx="18" ry="11" fill="${color}"/>
-    ${stripe ? `<path d="M-4 -10.5Q-8 0 -4 10.5M4 -10.5Q0 0 4 10.5" stroke="${stripe}" stroke-width="3" fill="none"/>` : ''}
-    <circle cx="9" cy="-2" r="2.6" fill="#1b1b1f"/><circle cx="9.8" cy="-2.8" r=".9" fill="#fff"/>`;
 }
 
 export function createScene(svg, { reducedMotion = false, onEvent = () => {}, onView = () => {} } = {}) {
@@ -307,6 +198,12 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
   let bob = 0;
   let lastView = '';
   let ballOn = false; // the "at anchor" day shape is hoisted
+  let depth = 0; // the goal's depth in metres: picks the boat's tier and the sea life
+  let tier = 0;
+  let flourish = 0;
+  let style = 'classic'; // the goal's anchor, which picks its ship line
+  let refit = false; // a new tier is waiting for its unlock moment before the ship is redrawn
+  let band = -1; // depth band the sea life was last picked for
 
   const camMax = () => Math.max(0, WORLD_H - viewH);
   const clampCam = (y) => Math.min(camMax(), Math.max(CAM_TOP, y));
@@ -481,18 +378,20 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
       }
       if (!stormy) s += '<circle cx="486" cy="66" r="20" fill="#f4f1de"/><circle cx="479" cy="60" r="4" fill="#e1dcc2"/><circle cx="493" cy="73" r="2.6" fill="#e1dcc2"/>';
     } else if (!stormy) {
-      const low = tod !== 'day';
-      const [cx, cy, c] = low ? [140, 168, '#ffb36b'] : [482, 72, '#ffe17a'];
+      // dawn rises on the left, dusk sets on the right, both clear of the hull
+      const [cx, cy, c] = SUN[tod];
       s += `<circle cx="${cx}" cy="${cy}" r="58" fill="url(#${uid}-glow)"/><circle cx="${cx}" cy="${cy}" r="26" fill="${c}"/>`;
     }
     part('sky').innerHTML = s;
     const white = tod === 'night' ? '#4d6489' : stormy ? '#8a9aa8' : '#ffffff';
     part('clouds').innerHTML = [
-      [30, 60, 0.9, 95, -10],
-      [260, 110, 0.65, 120, -70],
-      [420, 30, 1.1, 140, -30],
+      // kept in the band below the HUD pills and above the horizon, so they drift behind the ship
+      // instead of poking out around the pills
+      [30, 128, 0.9, 95, -10],
+      [260, 150, 0.65, 120, -70],
+      [420, 118, 1.1, 140, -30],
     ]
-      .map(([x, y, sc, dur, delay]) => `<g class="cloud" style="animation-duration:${dur}s;animation-delay:${delay}s" opacity=".92">${cloud(x - 300, y, sc, white)}</g>`)
+      .map(([x, y, sc, dur, delay]) => `<g class="cloud" style="animation-duration:${dur}s;animation-delay:${delay}s" opacity="${tod === 'night' ? '.4' : '.92'}">${cloud(x - 300, y, sc, white)}</g>`)
       .join('');
     if (stormy) {
       // a far layer (fine, faint, slower) and a near one (longer, brighter, faster) for depth
@@ -524,7 +423,7 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
   // depth. no sun means no shafts: not at night, not under storm cloud, not in the deep zones
   function sunShafts() {
     if (tod === 'night' || sea === 'storm' || zone >= 2) return '';
-    const sun = tod === 'day' ? 482 : 140; // matches where the sun is drawn in the sky
+    const sun = SUN[tod][0]; // matches where the sun is drawn in the sky
     const src = { x: sun, y: -260 };
     const strength = (zone ? 0.6 : 1) * (sea === 'open' ? 0.75 : 1);
     let out = '';
@@ -560,23 +459,12 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
     } else {
       floor += '<path class="weed" d="M110 1142C104 1120 118 1106 110 1086" stroke="#3b6b62" stroke-width="7" fill="none" stroke-linecap="round"/>';
     }
-    part('floor').innerHTML = floor;
-
-    let life = `
-      <g class="fish" style="animation-duration:26s;animation-delay:-8s"><g transform="translate(0 440)">${fish('#ffe14d', '#22a5e6')}</g></g>
-      <g class="fish rev" style="animation-duration:34s;animation-delay:-20s"><g transform="translate(0 640)">${fish('#ff9a7a')}</g></g>
-      <g class="fish" style="animation-duration:41s;animation-delay:-3s"><g transform="translate(0 860) scale(.8)">${fish('#7fd3f7')}</g></g>`;
-    if (zone >= 1) {
-      life += `<g transform="translate(150 700)"><g class="jelly">
-        <path d="M-6 6c-6 10 4 18-2 28M4 6c6 10-4 18 2 28M-14 4c-4 10 2 16-2 24M14 4c4 10-2 16 2 24" stroke="#2fc4bf" stroke-width="4" fill="none" stroke-linecap="round"/>
-        <path d="M-20 6Q-20 -22 0 -22Q20 -22 20 6Q10 10 0 6Q-10 10 -20 6Z" fill="#9ef0f5"/>
-        <circle cx="-6" cy="-6" r="2.6" fill="#1b1b1f"/><circle cx="6" cy="-6" r="2.6" fill="#1b1b1f"/><path d="M-3 -1q3 2.5 6 0" stroke="#1b1b1f" stroke-width="1.3" fill="none"/></g></g>`;
-    }
-    if (zone >= 2) {
-      for (let i = 0; i < 18; i++) {
-        life += `<circle class="glow" cx="${rnd(20, 580).toFixed(0)}" cy="${rnd(700, 1100).toFixed(0)}" r="${rnd(1.5, 3.2).toFixed(1)}" fill="#9effff" style="animation-delay:${rnd(-3, 0).toFixed(1)}s"/>`;
-      }
-    }
+    // the creatures and glowing specks come from the depth table in creatures.js, so the reef
+    // fish give way to lanternfish, anglerfish and the like as the anchor goes deeper
+    band = bandOf(depth);
+    const kin = seaLife(depth, { uid, seed: (goalId ?? 0) + 1 });
+    part('floor').innerHTML = floor + kin.floor;
+    let life = kin.life;
     for (let i = 0; i < 9; i++) {
       const x = i < 5 ? rnd(100, 130) : rnd(540, 570);
       life += `<circle class="bub" cx="${x.toFixed(0)}" cy="1080" r="${rnd(2, 5).toFixed(1)}" fill="none" stroke="#fff" stroke-width="1.6" opacity="0" style="animation-duration:${rnd(5, 9).toFixed(1)}s;animation-delay:${rnd(-9, 0).toFixed(1)}s"/>`;
@@ -584,8 +472,10 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
     part('life').innerHTML = life;
   }
 
+  let shownTier = 0; // the tier the ship is drawn at (lags tier until the unlock moment)
   function paintVessel() {
-    vessel.innerHTML = ship(color, { tod, sea, ball: ballOn, uid });
+    if (!refit) shownTier = tier;
+    vessel.innerHTML = `<g class="hull-wrap">${ship(color, { tod, sea, ball: ballOn, uid, style, tier: shownTier, flourish })}</g>`;
   }
 
   function paintGoal(goal) {
@@ -672,6 +562,84 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
           { transform: `translate(${sx + sway}px, ${y - rise}px) scale(${s * 0.5}) rotate(${rnd(-180, 180)}deg)`, opacity: 0 },
         ],
         { duration: rnd(1800, 3200), delay: rnd(0, 700), easing: 'cubic-bezier(.25,.6,.35,1)', fill: 'both' },
+      ).onfinish = () => node.remove();
+    }
+  }
+
+  // the boat just earned a new tier: a ring of gold light and sparkles around it. a rehaul
+  // (a whole new ship) also throws up a wall of spray, and the new ship rises out of it
+  function refitShip({ rehaul = false } = {}) {
+    refit = false;
+    if (reducedMotion || !rehaul) {
+      paintVessel();
+      upgradeBurst();
+      return;
+    }
+    spray();
+    const wrapOf = () => vessel.querySelector('.hull-wrap');
+    const out = wrapOf().animate([{ opacity: 1, filter: 'brightness(1)' }, { opacity: 0, filter: 'brightness(2.2)' }], { duration: 520, easing: 'ease-in', fill: 'forwards' });
+    out.onfinish = () => {
+      paintVessel();
+      wrapOf().animate(
+        [
+          { opacity: 0, transform: 'translate(0, 26px)', filter: 'brightness(2.2)' },
+          { opacity: 1, transform: 'translate(0, 0)', filter: 'brightness(1)' },
+        ],
+        { duration: 1100, easing: 'cubic-bezier(.2,.8,.3,1)' },
+      );
+      upgradeBurst();
+    };
+  }
+
+  // a wall of white water along the hull
+  function spray() {
+    for (let i = 0; i < 46; i++) {
+      const node = el('circle', { r: rnd(4, 11).toFixed(1), fill: i % 3 ? '#ffffff' : '#cfeefc', opacity: 0.9 });
+      fx.append(node);
+      const x = rnd(110, 500) + rigX;
+      const y = SURFACE - 4;
+      const up = rnd(40, 150);
+      node.animate(
+        [
+          { transform: `translate(${x}px, ${y}px) scale(.3)`, opacity: 0.95 },
+          { transform: `translate(${x + rnd(-30, 30)}px, ${y - up}px) scale(1.4)`, opacity: 0.85, offset: 0.45 },
+          { transform: `translate(${x + rnd(-50, 50)}px, ${y - up * 0.4}px) scale(1.8)`, opacity: 0 },
+        ],
+        { duration: rnd(1100, 1700), delay: rnd(0, 250), easing: 'cubic-bezier(.2,.7,.4,1)', fill: 'both' },
+      ).onfinish = () => node.remove();
+    }
+  }
+
+  function upgradeBurst() {
+    if (reducedMotion) return;
+    const x = 300 + rigX;
+    const y = 130 + bob;
+    const glow = el('circle', { cx: 0, cy: 0, r: 110, fill: `url(#${uid}-glow)` });
+    fx.append(glow);
+    glow.animate(
+      [
+        { transform: `translate(${x}px, ${y}px) scale(.3)`, opacity: 0 },
+        { transform: `translate(${x}px, ${y}px) scale(1.4)`, opacity: 0.9, offset: 0.3 },
+        { transform: `translate(${x}px, ${y}px) scale(2)`, opacity: 0 },
+      ],
+      { duration: 2400, easing: 'ease-out', fill: 'forwards' },
+    ).onfinish = () => glow.remove();
+    for (let i = 0; i < 40; i++) {
+      const node = i % 4
+        ? el('path', { d: 'M0 -6L1.6 -1.6L6 0L1.6 1.6L0 6L-1.6 1.6L-6 0L-1.6 -1.6Z', fill: i % 2 ? '#ffe58a' : '#fff6d6' })
+        : el('circle', { r: rnd(2, 4).toFixed(1), fill: color });
+      fx.append(node);
+      const a = rnd(0, Math.PI * 2);
+      const r0 = rnd(20, 60);
+      const r1 = rnd(120, 230);
+      const s = rnd(0.6, 1.4);
+      node.animate(
+        [
+          { transform: `translate(${x + Math.cos(a) * r0}px, ${y + Math.sin(a) * r0 * 0.6}px) scale(${s * 0.3})`, opacity: 0 },
+          { transform: `translate(${x + Math.cos(a) * r1 * 0.5}px, ${y + Math.sin(a) * r1 * 0.3}px) scale(${s})`, opacity: 1, offset: 0.3 },
+          { transform: `translate(${x + Math.cos(a) * r1}px, ${y + Math.sin(a) * r1 * 0.6 - 30}px) scale(${s * 0.4}) rotate(${rnd(-180, 180)}deg)`, opacity: 0 },
+        ],
+        { duration: rnd(1400, 2400), delay: rnd(0, 500), easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'both' },
       ).onfinish = () => node.remove();
     }
   }
@@ -814,16 +782,34 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
       const nextSet = !!goal?.all_done;
       const newZone = Math.min(4, goal?.zone?.index ?? 0);
       const live = owns(++seq);
+      const newDepth = goal?.depth ?? 0;
+      const newTier = tierFor(newDepth);
+      const newFlourish = flourishFor(goal?.streak ?? 0);
 
       if ((goal?.id ?? null) !== goalId || !svg.dataset.ready) {
+        style = goal?.style ?? 'classic';
+        refit = false;
         zone = newZone;
+        depth = newDepth;
+        tier = newTier;
+        flourish = newFlourish;
         return switchTo(goal, nextFrac, nextSet, live, intro);
+      }
+      depth = newDepth;
+      const newStyle = goal?.style ?? 'classic';
+      if (newTier !== tier || newFlourish !== flourish || newStyle !== style) {
+        // a tier earned just now waits for celebrateUpgrade() to show the new ship
+        if (animate && newTier > tier && !reducedMotion) refit = true;
+        tier = newTier;
+        flourish = newFlourish;
+        style = newStyle;
+        paintVessel();
       }
       if (newZone !== zone) {
         zone = newZone;
         paintWater();
         paintDepths();
-      }
+      } else if (bandOf(depth) !== band) paintDepths();
       rigX = 0;
       const prevFrac = frac;
       const prevSet = set;
@@ -835,6 +821,15 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
       if (nextFrac > prevFrac) return lowerTo(nextFrac, live);
       if (nextFrac < prevFrac || (prevSet && !nextSet)) return raiseTo(nextFrac, live);
       return snap(nextFrac, nextSet);
+    },
+    /** glide up to the boat */
+    lookAtShip() {
+      manual = true;
+      return panTo(CAM_TOP);
+    },
+    /** the boat just earned a new tier: show it (a rehaul swaps in the whole new ship) */
+    celebrateUpgrade(opts) {
+      refitShip(opts);
     },
     /** glide back to wherever this goal's anchor is resting */
     focusAnchor() {
@@ -857,6 +852,7 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
     setSky(nextTod) {
       const changed = nextTod !== tod;
       tod = nextTod;
+      svg.dataset.tod = tod; // lets dark theme dim the daytime sky (main.css)
       if (changed && svg.dataset.ready) paintVessel();
       paintSky();
       paintWater();

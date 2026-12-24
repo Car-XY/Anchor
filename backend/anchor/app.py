@@ -56,7 +56,7 @@ def create_app(config: type[Config] = Config) -> Flask:
 
     @app.errorhandler(CSRFError)
     def _csrf_error(err):
-        return jsonify(error="Your session expired. Refresh the page and try again."), 400
+        return jsonify(error="Your session expired. Refresh the page and try again.", field="csrf"), 400
 
     @app.errorhandler(HTTPException)
     def _http_error(err: HTTPException):

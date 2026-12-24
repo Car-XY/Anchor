@@ -71,6 +71,10 @@ export function mountBuddy() {
       el.classList.remove('has-tip');
       el.classList.add('chatting');
       reposition();
+      // the window rises into place, so measure again once it has settled, or the companion
+      // ends up sitting over the name instead of on top of the window
+      chat.el.addEventListener('animationend', reposition, { once: true });
+      setTimeout(reposition, 600);
     },
     onClose() {
       el.classList.remove('chatting');
@@ -172,13 +176,61 @@ export function mountBuddy() {
       x = spot.x;
       y = spot.y;
     } else {
-      const b = bounds();
-      el.classList.add('left');
-      x = b.right;
-      y = b.bottom;
+      const spot = parkingSpot();
+      el.classList.toggle('left', spot.x > innerWidth / 2);
+      x = spot.x;
+      y = spot.y;
     }
     apply();
   }
+
+  // pick the corner that covers the least: sample a grid of points under each candidate spot and
+  // count how many land on something you'd want to read or click. it stays put unless another
+  // corner is clearly better, so it doesn't hop about while you scroll
+  const BUSY = 'button, a, summary, input, textarea, select, label, [role=button], [tabindex]:not(#main):not(.scene-wrap), li, p, h1, h2, h3, h4, td, th, img, .cal-cell, .stat, .card, .scene-hud > *, .depth-rail';
+  let spotKey = 'br';
+  function coverScore(sx, sy) {
+    const { w, h } = size();
+    let n = 0;
+    for (const fx of [0.15, 0.5, 0.85]) {
+      for (const fy of [0.2, 0.55, 0.9]) {
+        const hit = document.elementFromPoint(sx + w * fx, sy + h * fy);
+        // the scene's open water is fine to swim over, but not its HUD pills or depth rail
+        if (!hit || el.contains(hit) || hit.closest('canvas') || (hit.closest('svg.scene') && !hit.closest('button, [role=button]'))) continue;
+        if (hit.closest(BUSY)) n++;
+      }
+    }
+    return n;
+  }
+  function parkingSpot() {
+    const b = bounds();
+    const mid = Math.max(b.top, Math.round((b.top + b.bottom) / 2));
+    const spots = {
+      br: { x: b.right, y: b.bottom },
+      bl: { x: b.left, y: b.bottom },
+      mr: { x: b.right, y: mid },
+      ml: { x: b.left, y: mid },
+    };
+    const was = el.style.visibility;
+    el.style.visibility = 'hidden'; // so the samples see what's underneath
+    const scores = Object.fromEntries(Object.entries(spots).map(([k, p]) => [k, coverScore(p.x, p.y)]));
+    el.style.visibility = was;
+    let best = spotKey in spots ? spotKey : 'br';
+    for (const k of Object.keys(spots)) if (scores[k] < scores[best] - 1 || (scores[k] === 0 && scores[best] > 0)) best = k;
+    spotKey = best;
+    return spots[best];
+  }
+
+  // after scrolling or a re-render, check the parking spot again
+  let parkTimer = 0;
+  const repark = () => {
+    clearTimeout(parkTimer);
+    parkTimer = setTimeout(() => {
+      if (visible && !following() && !chat.isOpen() && !hovering) dock();
+    }, 300);
+  };
+  addEventListener('scroll', repark, { passive: true, capture: true });
+  new MutationObserver(repark).observe(document.getElementById('view') ?? document.body, { childList: true, subtree: true });
 
   function reposition() {
     if (!visible) return;
@@ -218,6 +270,10 @@ export function mountBuddy() {
     }, 0);
   });
   addEventListener('resize', reposition);
+  // a click anywhere else puts the tip away, so it never blocks what you were reaching for
+  addEventListener('pointerdown', (e) => {
+    if (!bubble.hidden && !el.contains(e.target)) hush();
+  }, { capture: true });
   finePointer.addEventListener?.('change', reposition);
 
   // ---------- tips ----------
@@ -356,6 +412,11 @@ export function mountBuddy() {
     if (!s.user) return setVisible(false);
     draw();
     if ('overview' in patch && patch.overview) {
+      // a tip that names a habit you've just held, or counts what's left, is out of date at once
+      if (!bubble.hidden && shownTip) {
+        const held = patch.overview.habits?.filter((h) => h.done_today).map((h) => h.title) ?? [];
+        if (/ to go\b/.test(shownTip) || held.some((t) => shownTip.includes(t))) hush();
+      }
       clearTimeout(debounce);
       debounce = setTimeout(async () => {
         const before = tips;

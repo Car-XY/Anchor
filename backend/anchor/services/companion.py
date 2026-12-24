@@ -231,7 +231,7 @@ def local_nudges(ov: dict, hour: int) -> list[str]:
     if open_ and hour >= 20:
         easiest = max(open_, key=lambda h: h["rate30"] or 0)  # the one they hold most often
         tips.append(f"Short on time tonight? A two-minute version of {easiest['title']} still counts.")
-    if open_ and hour < 12:
+    if open_ and 5 <= hour < 12:  # not at 2 a.m., when "the day's quiet" makes no sense
         left = "One habit" if len(open_) == 1 else f"{len(open_)} habits"
         tips.append(f"{left} to go today. Start with {open_[0]['title']} while the day's quiet.")
     weakest = min((h for h in habits if h["rate30"] is not None), key=lambda h: h["rate30"], default=None)
@@ -243,7 +243,8 @@ def local_nudges(ov: dict, hour: int) -> list[str]:
     if s["sea_state"] == "storm":
         tips.append("Rough week. Pick your smallest habit and just do that one today.")
     elif s["sea_state"] == "calm" and s["hold_rate_7"] is not None:
-        tips.append(f"{round(s['hold_rate_7'] * 100)}% held this week. Steady hands.")
+        span = "this week" if s.get("sea_days", 7) >= 7 else "so far"
+        tips.append(f"{round(s['hold_rate_7'] * 100)}% held {span}. Steady hands.")
     if s["reflections_30"] == 0:
         tips.append("No reflections this month. A few lines about this week would help you spot patterns.")
     if hour >= 19:

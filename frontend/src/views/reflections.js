@@ -66,6 +66,13 @@ export const reflections = {
       reflections.update();
     });
     $('[data-entries]', root).addEventListener('click', (e) => {
+      const more = e.target.closest('[data-more]');
+      if (more) {
+        const open = more.previousElementSibling.classList.toggle('open');
+        more.textContent = open ? 'Show less' : 'Show more';
+        more.setAttribute('aria-expanded', String(open));
+        return;
+      }
       const edit = e.target.closest('[data-edit]');
       if (edit) return startEdit(Number(edit.dataset.edit));
       const del = e.target.closest('[data-del]');
@@ -116,7 +123,11 @@ function entry(r) {
       </div>
     </div>
     ${r.title ? `<h3 class="wrap-anywhere mt-2 mb-2 text-[24px]">${hl(r.title)}</h3>` : '<div class="mt-2"></div>'}
-    <p class="wrap-anywhere m-0 max-w-[68ch] whitespace-pre-wrap text-muted">${hl(r.content)}</p>
+    ${(() => {
+      // long entries fold to a few lines (a search keeps them open so the matches show)
+      const long = !filter.q && (r.content.length > 700 || r.content.split('\n').length > 10);
+      return `<p class="wrap-anywhere m-0 max-w-[68ch] whitespace-pre-wrap text-muted${long ? ' ref-fold' : ''}">${hl(r.content)}</p>${long ? `<button type="button" class="ref-more" data-more aria-expanded="false">Show more</button>` : ''}`;
+    })()}
     ${r.mood || r.tags?.length ? `<div class="mt-3 flex flex-wrap items-center gap-2">${r.mood ? `<span class="mood-chip">Mood ${r.mood}/5 · ${MOODS[r.mood - 1]}</span>` : ''}${(r.tags ?? []).map((t) => `<button type="button" class="tag" data-tag-pick="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
   </article>`;
 }

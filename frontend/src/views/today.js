@@ -2,7 +2,8 @@ import { api } from '../api.js';
 import { anchorSvg, orbit } from '../anchors/anchors.js';
 import { grow } from '../lib/motion.js';
 import { $, esc, fmt, greeting, inRange, pct, plural, prefersReducedMotion, scheduleText, timeOfDay } from '../lib/util.js';
-import { WORLD, createScene, ringYFor } from '../scene/scene.js';
+import { FLOURISHES, flourishFor, nextTier, pathFor, tierFor, zoneFor } from '../lib/progression.js';
+import { WORLD, createScene, ringYFor, shipSvg } from '../scene/scene.js';
 import { currentGoal, goalHabits, liveGoals, metres, seaState, setState, state } from '../state.js';
 import { toast } from '../ui/feedback.js';
 import { openGoalDialog, openHabitDialog } from './goals.js';
@@ -17,6 +18,17 @@ let animateNext = false; // set right before an update that came from ticking a 
 let dropping = false; // the anchor is on its way to the floor, so don't say "anchored" yet
 const wasSet = new Map(); // goal id -> all_done at the last update
 const zoneWas = new Map(); // goal id -> zone index at the last update, for the zone celebration
+const tierWas = new Map(); // goal id -> boat tier at the last update, for the upgrade moment
+
+// dev preview: /?depth=4500&streak=12#today shows the current goal as if it were that deep,
+// to check every boat tier and the sea life at each depth without logging hundreds of habits
+const PREVIEW = (() => {
+  const q = new URLSearchParams(location.search);
+  if (!import.meta.env.DEV || !q.has('depth')) return null; // dev server only, never in the built app
+  return { depth: Math.max(0, Number(q.get('depth')) || 0), streak: q.has('streak') ? Math.max(0, Number(q.get('streak')) || 0) : null, style: q.get('style') };
+})();
+const shown = (goal) =>
+  goal && PREVIEW ? { ...goal, depth: PREVIEW.depth, zone: zoneFor(PREVIEW.depth), streak: PREVIEW.streak ?? goal.streak, style: PREVIEW.style ?? goal.style } : goal;
 const busy = new Set();
 const pctOf = (y) => `${((y / WORLD.height) * 100).toFixed(2)}%`;
 
@@ -39,13 +51,14 @@ export const today = {
         <div class="scene-wrap" data-wrap tabindex="0" role="region" aria-label="Anchor view. Scroll, drag or use the arrow keys to look up and down.">
           <svg class="scene" role="img" data-scene></svg>
           <div class="scene-hud">
-            <span class="hud-pill" data-depth></span>
+            <div class="hud-top"><span class="hud-pill" data-depth></span><button type="button" class="hud-pill shipyard-pill" data-shipyard hidden></button></div>
             <span class="hud-pill hud-status" data-status></span>
           </div>
           <button class="hud-pill find-anchor" data-find hidden>${anchorSvg('classic', '#ffffff', { size: 11, shadow: false })}Find my anchor</button>
           <div class="depth-rail" data-rail title="The whole water column. Click to look there."></div>
           <div class="zone-banner" data-zone-banner hidden></div>
           <div class="zone-banner goal-banner" data-goal-banner hidden></div>
+          <div class="zone-banner upgrade-banner" data-upgrade-banner hidden></div>
         </div>
         <section data-panel aria-live="polite"></section>
       </div>
@@ -68,6 +81,7 @@ export const today = {
     scene.setSea(seaState());
 
     root.addEventListener('click', onClick);
+    $('[data-shipyard]', root).addEventListener('click', () => openShipyard(shown(currentGoal())));
     root.addEventListener('change', (e) => {
       const input = e.target.closest('[data-amount]');
       if (input) setAmount(Number(input.dataset.amount), input.value);
@@ -87,7 +101,7 @@ export const today = {
   update() {
     const ov = state.overview;
     if (!root || !ov) return;
-    const goal = currentGoal();
+    const goal = shown(currentGoal());
     if (goal && goal.id !== state.goalId) state.goalId = goal.id;
     const animate = animateNext;
     animateNext = false;
@@ -102,11 +116,18 @@ export const today = {
       if (animate && before != null && goal.zone.index > before) celebrateZone(goal);
     }
     ov.goals.forEach((g) => zoneWas.set(g.id, g.zone.index));
+    if (goal) {
+      const tierBefore = tierWas.get(goal.id);
+      const tierNow = tierFor(goal.depth);
+      if (animate && tierBefore != null && tierNow > tierBefore) celebrateUpgrade(goal, tierNow);
+    }
+    ov.goals.forEach((g) => tierWas.set(g.id, tierFor(shown(g).depth)));
 
     renderTabs(ov, goal);
     renderPanel(goal);
     renderStats(ov);
     renderHud(goal);
+    renderShipyardPill(goal);
     scene.setSea(seaState());
     scene.update(goal, { animate, intro: !introPlayed });
     introPlayed = true;
@@ -298,7 +319,7 @@ export async function toggleToday(id) {
     animateNext = true;
     setState({ overview: next, justLogged: on ? `${id}|${ov.today}` : null, goalId: habit.goal_id });
     if (on) dispatchEvent(new CustomEvent('anchor:held', { detail: { habit: id } }));
-    toast(on ? `Held "${habit.title}" · +10 m` : `Unticked "${habit.title}"`, on ? 'ok' : 'info', {
+    toast(on ? `Held "${habit.title}" · +${state.overview?.summary.metres_per_hold ?? 10} m` : `Unticked "${habit.title}"`, on ? 'ok' : 'info', {
       action: {
         label: 'Undo',
         async run() {
@@ -384,4 +405,109 @@ function celebrateZone(goal) {
   el.classList.add('show');
   clearTimeout(celebrateZone.t);
   celebrateZone.t = setTimeout(() => (el.hidden = true), 5200);
+}
+
+// ---------- the boat's progression (lib/progression.js) ----------
+
+// the pill under the depth: this boat's tier and what's next
+function renderShipyardPill(goal) {
+  const pill = root && $('[data-shipyard]', root);
+  if (!pill) return;
+  pill.hidden = !goal;
+  if (!goal) return;
+  const t = tierFor(goal.depth);
+  const next = nextTier(goal.style, goal.depth);
+  const TIERS = pathFor(goal.style).tiers;
+  pill.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17h18l-3 4H6z"/><path d="M12 3v14M12 4l6 10h-6"/></svg>`
+    + `<span>Tier ${t}</span>${next ? `<span class="dim">Next: ${esc(next.name)}, ${metres(next.to_go)} deeper</span>` : `<span class="dim">${esc(TIERS[t].name)}</span>`}`;
+  pill.title = 'Open the shipyard: every upgrade this boat can earn';
+  pill.setAttribute('aria-label', `Boat tier ${t}, ${TIERS[t].name}.${next ? ` Next: ${next.name} in ${metres(next.to_go)}.` : ''} Open the shipyard.`);
+}
+
+function shipyardDialog() {
+  let dlg = $('#shipyardDlg');
+  if (!dlg) {
+    dlg = document.createElement('dialog');
+    dlg.className = 'dlg wide';
+    dlg.id = 'shipyardDlg';
+    dlg.setAttribute('aria-labelledby', 'shipyardTitle');
+    document.body.append(dlg);
+  }
+  return dlg;
+}
+
+/** every tier this goal's boat can earn: earned ones ticked, the next with its progress, the rest locked */
+export function openShipyard(goal) {
+  if (!goal) return;
+  const dlg = shipyardDialog();
+  const t = tierFor(goal.depth);
+  const next = nextTier(goal.style, goal.depth);
+  const fl = flourishFor(goal.streak);
+  const path = pathFor(goal.style);
+  const TIERS = path.tiers;
+  const rows = TIERS.map((tier, i) => {
+    const kind = i <= t ? 'earned' : i === t + 1 ? 'next' : 'locked';
+    const status = kind === 'earned'
+      ? `<span class="yard-tick">${TICK} Earned</span>`
+      : kind === 'next'
+        ? `<span class="yard-next"><span class="bar" style="--c:${goal.color}"><i style="width:${(next.progress * 100).toFixed(1)}%"></i></span>${metres(next.to_go)} to go</span>`
+        : `<span class="yard-lock">${metres(tier.at)}</span>`;
+    return `<li class="yard-row ${kind}${tier.rehaul ? ' rehaul' : ''}">
+      <div class="yard-art">${shipSvg(goal.color, { style: goal.style, tier: i, flourish: i <= t ? fl : 0 })}</div>
+      <div class="min-w-0"><div class="eyebrow">Tier ${i} · ${tier.at ? metres(tier.at) : 'Start'}${tier.rehaul ? ' · <span class="yard-new">New ship</span>' : ''}</div><b>${esc(tier.name)}</b><p>${esc(tier.desc)}</p></div>
+      ${status}
+    </li>`;
+  }).join('');
+  dlg.innerHTML = `
+    <div class="shipyard">
+      <div class="mb-1 flex items-start justify-between gap-4">
+        <div><div class="eyebrow mb-2">Shipyard · ${esc(goal.title)} · ${esc(path.name)}</div><h2 id="shipyardTitle">${esc(TIERS[t].name)}</h2>
+          <p class="muted mt-2 mb-0">${esc(path.blurb)} ${next ? `${metres(next.to_go)} deeper and ${next.rehaul ? `this goal sails a whole new ship: the <b>${esc(next.name)}</b>` : `this ship gets <b>${esc(next.name)}</b>`}. Every habit you hold under this goal adds 10 m.` : 'This ship has every upgrade there is. It reached Challenger Deep.'}</p></div>
+        <button type="button" class="icon-btn -mt-1 -mr-2" data-close aria-label="Close"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+      <ol class="yard-list">${rows}</ol>
+      <h3>Streak pennants</h3>
+      <ul class="yard-flourish">${FLOURISHES.map((f, i) => `<li class="${fl > i ? 'earned' : ''}"><b>${esc(f.name)}</b><span>${esc(f.desc)}</span><em>${fl > i ? `${TICK} Flying` : `${goal.streak} of ${f.at} days`}</em></li>`).join('')}</ul>
+      <div class="dlg-foot flex justify-end"><button type="button" class="btn btn-primary" data-close>Back to sea</button></div>
+    </div>`;
+  dlg.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => dlg.close()));
+  if (!dlg.open) dlg.showModal();
+  // open at the top so the title and close button are in view; the intro already says what's next.
+  // only nudge the next tier into view if that keeps the header on screen
+  dlg.scrollTop = 0;
+  const nextRow = dlg.querySelector('.yard-row.next');
+  if (nextRow && nextRow.getBoundingClientRect().bottom > dlg.getBoundingClientRect().bottom - 80) {
+    const head = dlg.querySelector('#shipyardTitle').getBoundingClientRect();
+    const room = nextRow.getBoundingClientRect().bottom - (dlg.getBoundingClientRect().bottom - 80);
+    dlg.scrollTop = Math.min(room, Math.max(0, head.top - dlg.getBoundingClientRect().top - 8));
+  }
+}
+
+// the boat just earned a tier: once the anchor has moved and any zone or anchor-set banner has
+// gone, the camera rises to the boat, it sparkles, and a banner says what changed
+function celebrateUpgrade(goal, t) {
+  const tier = pathFor(goal.style).tiers[t];
+  let waited = 0;
+  const show = () => {
+    if (!root || !scene) return;
+    const busyBanner = ['[data-zone-banner]', '[data-goal-banner]'].some((k) => !$(k, root)?.hidden);
+    if ((busyBanner || dropping) && waited < 20000) {
+      waited += 500;
+      return setTimeout(show, 500);
+    }
+    scene.lookAtShip?.();
+    setTimeout(() => scene?.celebrateUpgrade({ rehaul: tier.rehaul }), prefersReducedMotion() ? 0 : 700);
+    dispatchEvent(new CustomEvent('anchor:upgrade', { detail: { title: goal.title, tier: tier.name } }));
+    const el = $('[data-upgrade-banner]', root);
+    if (!el) return;
+    const next = nextTier(goal.style, goal.depth);
+    el.innerHTML = `<span class="eyebrow">${tier.rehaul ? 'New ship' : 'Boat upgrade'} · Tier ${t}</span><b>${esc(tier.name)}</b><span>${esc(tier.desc)}${next ? ` Next: ${esc(next.name)} at ${metres(next.at)}.` : ''}</span>`;
+    el.hidden = false;
+    el.classList.remove('show');
+    void el.offsetWidth;
+    el.classList.add('show');
+    clearTimeout(celebrateUpgrade.t);
+    celebrateUpgrade.t = setTimeout(() => (el.hidden = true), 5200);
+  };
+  setTimeout(show, prefersReducedMotion() ? 0 : 1400);
 }

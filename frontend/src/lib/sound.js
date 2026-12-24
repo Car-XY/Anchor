@@ -33,7 +33,22 @@ let waveFilter = null;
 let sea = 'calm';
 let loading = null;
 
-export const soundOn = () => store.get('anchor.sound', true);
+// the sea only plays inside the app: not on the sign-in screen, and it stops when you log out
+let inApp = false;
+export const soundOn = () => inApp && store.get('anchor.sound', true);
+export function setSoundSession(on) {
+  inApp = on;
+  if (on) {
+    // signing in was itself a click or key press, so the page is usually allowed to start audio now
+    if (navigator.userActivation?.hasBeenActive ?? true) start();
+    if (ctx && soundOn()) master.gain.setTargetAtTime(1, ctx.currentTime, 0.15);
+    return;
+  }
+  if (ctx) {
+    master.gain.setTargetAtTime(0, ctx.currentTime, 0.1);
+    setTimeout(() => !inApp && ctx.suspend(), 400);
+  }
+}
 export const ambientVolume = () => store.get('anchor.ambientVol', 0.5);
 
 function ensureContext() {

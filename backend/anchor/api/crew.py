@@ -115,7 +115,8 @@ def received(user: User) -> list[dict]:
     rows = db.session.execute(
         select(User.username, Cheer.kind, Cheer.day)
         .join(User, User.id == Cheer.from_id)
-        .where(Cheer.to_id == user.id, Cheer.day >= since)
+        # only from people still in your crew: removing someone takes their cheers with them
+        .where(Cheer.to_id == user.id, Cheer.day >= since, Cheer.from_id.in_(_friend_ids(user.id)))
         .order_by(Cheer.created_at.desc())
         .limit(20)
     ).all()

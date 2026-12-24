@@ -229,6 +229,8 @@ export const settings = {
       const err = $('.err', e.currentTarget);
       const pw = $('#delPw', root).value;
       if (!pw) return (err.textContent = 'Enter your password to confirm.');
+      err.textContent = '';
+      if (!(await attempt(() => api.checkDeletePassword(pw), { errorEl: err }))) return; // wrong password: say so before asking
       const ok = await confirmDialog({ title: 'Delete your account for good?', body: "Everything goes, and it can't be undone.", confirm: 'Delete account' });
       if (!ok) return;
       if (await attempt(() => api.deleteAccount(pw), { errorEl: err })) {

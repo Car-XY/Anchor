@@ -34,12 +34,24 @@ def _fields(data: dict) -> dict:
     }
 
 
+def _no_duplicate(user_id: int, title: str, goal_id: int | None = None) -> None:
+    """two live goals with the same name look identical in the tabs, Progress and Calendar"""
+    clash = select(Goal.id).where(
+        Goal.user_id == user_id, Goal.status.in_(("active", "paused")), func.lower(Goal.title) == title.lower()
+    )
+    if goal_id is not None:
+        clash = clash.where(Goal.id != goal_id)
+    if db.session.scalar(clash.limit(1)):
+        raise ApiError(f"You already have a goal called \u201c{title}\u201d.", field="title")
+
+
 @bp.post("/goals")
 @login_required
 def create_goal():
     user = current_user()
     data = body()
     fields = _fields(data)
+    _no_duplicate(user.id, fields["title"])
     count = db.session.scalar(
         select(func.count(Goal.id)).where(Goal.user_id == user.id, Goal.status.in_(("active", "paused")))
     )
@@ -55,9 +67,11 @@ def create_goal():
     if not isinstance(starters, list):
         raise ApiError("Send the habits as a list.", field="habits")
     today = user_today(user)
+    seen = set()
     for raw in starters[:MAX_STARTER_HABITS]:
         title = text({"t": raw if isinstance(raw, str) else ""}, "t", "habit", required=False, max_len=120)
-        if title:
+        if title and title.lower() not in seen:  # the same starter typed twice is kept once
+            seen.add(title.lower())
             db.session.add(Habit(
                 user_id=user.id, goal_id=goal.id, title=title, description="",
                 start_date=today, end_date=None, colour=goal.colour,
@@ -70,7 +84,9 @@ def create_goal():
 @login_required
 def update_goal(goal_id: int):
     goal = own_goal(goal_id)
-    for key, value in _fields(body()).items():
+    fields = _fields(body())
+    _no_duplicate(goal.user_id, fields["title"], goal.id)
+    for key, value in fields.items():
         setattr(goal, key, value)
     for habit in goal.habits:
         habit.colour = goal.colour

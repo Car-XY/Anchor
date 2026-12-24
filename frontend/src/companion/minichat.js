@@ -63,13 +63,13 @@ export function createMiniChat({ onOpen = () => {}, onClose = () => {} } = {}) {
     el.querySelector('[data-status]').textContent = configured() ? 'Your companion' : 'Chat not set up';
     const shown = messages.slice(-SHOW_LAST);
     let html = '';
-    if (!shown.length) {
+    if (!shown.length && configured()) {
       html += `<div class="msg assistant"><p>Hi, I'm ${esc(who())}. I can see your goals, habits and journal. Ask me anything, or tell me how today went.</p></div>`;
     }
     html += shown.map(bubble).join('');
     if (tip) html += bubble({ role: 'assistant', content: tip, tip: true });
     if (!configured()) {
-      html += `<div class="mc-note">Chat needs an OpenRouter key: add <code>OPENROUTER_API_KEY</code> to <code>.env</code> and restart Anchor. Tips keep working without it.</div>`;
+      html += `<div class="mc-note">Hi, I'm ${esc(who())}. Chatting with me isn't switched on for this Anchor yet, but I'll keep sharing tips from your goals and habits while I swim around.</div>`;
     }
     if (typing) html += '<div class="msg assistant typing" aria-label="Typing"><span></span><span></span><span></span></div>';
     el.querySelector('[data-msgs]').innerHTML = html;

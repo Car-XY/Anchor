@@ -40,17 +40,19 @@ function dialog() {
 const tourKey = () => `anchor.toured.${state.user?.id ?? 'x'}`;
 
 /** the first-run tour. shows once per account on this device */
-export function maybeTour() {
-  if (!state.user || store.get(tourKey(), false)) return;
+// onDone runs once the tour closes (or straight away when there's no tour), so a welcome toast
+// isn't hidden behind the tour's backdrop
+export function maybeTour(onDone) {
+  if (!state.user || store.get(tourKey(), false)) return void onDone?.();
   // someone who already has goals has met the app before (e.g. on another device)
   if ((state.overview?.goals.length ?? 0) > 0 && (state.overview?.summary.days_aboard ?? 0) > 3) {
     store.set(tourKey(), true);
-    return;
+    return void onDone?.();
   }
-  openTour();
+  openTour(onDone);
 }
 
-export function openTour() {
+export function openTour(onDone) {
   const dlg = dialog();
   let i = 0;
   const draw = () => {
@@ -77,7 +79,11 @@ export function openTour() {
     store.set(tourKey(), true);
     dlg.close();
   };
-  dlg.onclose = () => store.set(tourKey(), true);
+  dlg.onclose = () => {
+    store.set(tourKey(), true);
+    dlg.onclose = null;
+    onDone?.();
+  };
   draw();
   if (!dlg.open) dlg.showModal();
   dlg.querySelector('[data-next]').focus();

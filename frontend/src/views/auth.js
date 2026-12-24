@@ -66,6 +66,7 @@ export function renderAuth(root, { onSignedIn }) {
     const problems = [];
     if (!u) problems.push(['u', 'Enter a username.']);
     else if (u.length > 64) problems.push(['u', 'Usernames can be up to 64 characters.']);
+    else if (mode === 'register' && !/^[\p{L}\p{N}_.\-]+$/u.test(u)) problems.push(['u', 'Use letters, numbers, dots, dashes or underscores in your username (no spaces).']);
     if (!p) problems.push(['p', 'Enter a password.']);
     else if (mode === 'register' && p.length < 8) problems.push(['p', 'Use at least 8 characters for your password.']);
     if (mode === 'register' && p && p !== p2) problems.push(['p2', "The passwords don't match."]);
@@ -78,6 +79,7 @@ export function renderAuth(root, { onSignedIn }) {
     try {
       const res = mode === 'register' ? await api.register(u, p, p2) : await api.login(u, p);
       $('#p', form).value = '';
+      err.innerHTML = ''; // don't leave an old message behind in the (now hidden) form
       $('#p2', form).value = '';
       onSignedIn(res.user, mode);
     } catch (ex) {

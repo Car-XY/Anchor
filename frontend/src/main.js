@@ -10,7 +10,7 @@ import { mountBuddy } from './companion/buddy.js';
 import { applyDaylight } from './lib/daylight.js';
 import { grow } from './lib/motion.js';
 import { startReminders, stopReminders } from './lib/reminders.js';
-import { initSound, playGoalComplete, playHeld, setAmbientSea } from './lib/sound.js';
+import { initSound, playGoalComplete, playHeld, setAmbientSea, setSoundSession } from './lib/sound.js';
 import { $, $$, pct, prefersReducedMotion, store, timeOfDay } from './lib/util.js';
 import { createOcean } from './ocean/ocean.js';
 import { SEA, goalHabits, metres, noSeaData, seaLabel, seaState, setState, state, subscribe } from './state.js';
@@ -113,6 +113,8 @@ function heldChime(s, key) {
   }
 }
 addEventListener('anchor:goal-done', () => playGoalComplete());
+// a goal's boat earned a new tier (views/today.js)
+addEventListener('anchor:upgrade', () => playGoalComplete());
 
 // nav, header, routing
 const buddy = mountBuddy();
@@ -149,7 +151,7 @@ function renderTools() {
     ? 'Nothing logged in the last 7 days yet. Once you hold a few habits, the sea follows how well they held: 75% or more keeps the harbour calm, under 45% brings a storm.'
     : s?.hold_rate_7 == null
       ? 'Once you have a few days logged, the sea follows how well your habits held over the last 7 days.'
-      : `You held ${pct(s.hold_rate_7)} of due habits over the last 7 days. 75% or more keeps the harbour calm; under 45% brings a storm.`;
+      : `You held ${pct(s.hold_rate_7)} of due habits ${(s.sea_days ?? 7) >= 7 ? 'over the last 7 days' : `over the ${s.sea_days === 1 ? 'one day' : `${s.sea_days} days`} you've tracked so far (the sea looks back up to 7)`}. 75% or more keeps the harbour calm; under 45% brings a storm.`;
   const preview = state.seaPreview !== 'auto' ? ' This is a preview. It goes back to your own sea when you reload or pick “From my habits”.' : '';
   const open = $('#seaCtl')?.open;
   const name = seaLabel();
@@ -208,6 +210,11 @@ function route() {
   $$('#nav a').forEach((a) => (a.dataset.view === key ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
   const fresh = current !== view;
   if (fresh) {
+    // Back or a link to another page closes whatever was open on the old one, so no dialog or
+    // menu is left floating over a different view
+    $$('dialog[open]').forEach((d) => d.close());
+    $$('details.menu[open]').forEach((d) => (d.open = false));
+    if (document.activeElement && document.activeElement !== document.body && !document.activeElement.closest('#nav')) document.activeElement.blur();
     current?.unmount?.();
     current = view;
     const section = document.createElement('section');
@@ -217,6 +224,7 @@ function route() {
     scrollTo({ top: 0 });
   }
   renderHeader(view, key);
+  document.body.dataset.view = key; // e.g. hides the phone settings shortcut on Settings itself
   document.title = key === 'today' ? 'Anchor' : `${LABELS[key]} · Anchor`;
   buddy.show(key !== 'debrief');
   view.update();
@@ -250,6 +258,7 @@ subscribe((s, patch) => {
 // login state
 async function enterApp(user, { welcome } = {}) {
   setState({ user });
+  setSoundSession(true);
   $('#auth').hidden = true;
   $('#app').hidden = false;
   renderNav();
@@ -268,11 +277,11 @@ async function enterApp(user, { welcome } = {}) {
   route();
   buddy.start();
   startReminders();
-  if (welcome) toast(welcome, 'ok');
-  maybeTour();
+  maybeTour(() => welcome && toast(welcome, 'ok'));
 }
 
 function showAuth() {
+  setSoundSession(false);
   buddy.stop();
   stopReminders();
   current?.unmount?.();

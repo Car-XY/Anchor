@@ -10,7 +10,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(method, path, data) {
+async function request(method, path, data, retried = false) {
   const opts = { method, credentials: 'same-origin', headers: { Accept: 'application/json' } };
   if (data !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
@@ -26,6 +26,24 @@ async function request(method, path, data) {
   const body = soften(await res.json().catch(() => ({})));
   if (body.csrf) csrf = body.csrf;
   if (!res.ok) {
+    // the session changed in another tab (logged out, someone else logged in, account deleted):
+    // check who is signed in now, then either retry once with the fresh token or go back to sign-in
+    if (res.status === 400 && body.field === 'csrf' && !retried) {
+      const { state } = await import('./state.js');
+      const now = await fetch('/api/session', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+        .then((r) => r.json())
+        .catch(() => null);
+      if (now?.csrf) csrf = now.csrf;
+      if (now && now.user && state.user && now.user.id === state.user.id) return request(method, path, data, true);
+      if (now?.user) {
+        location.reload(); // a different account signed in elsewhere: load that one rather than show stale data
+        throw new ApiError('Switching to the account signed in on this device…', 401);
+      }
+      if (now) {
+        window.dispatchEvent(new CustomEvent('anchor:signed-out'));
+        throw new ApiError('You were signed out in another tab. Sign in again to carry on.', 401);
+      }
+    }
     if (res.status === 401 && path !== '/auth/login') window.dispatchEvent(new CustomEvent('anchor:signed-out'));
     throw new ApiError(body.error || `Something went wrong (${res.status}).`, res.status, body.field);
   }
@@ -70,6 +88,7 @@ export const api = {
   updateAccount: (data) => request('PATCH', '/account', data),
   changePassword: (current, next, confirmation) => request('POST', '/account/password', { current, new: next, confirmation }),
   deleteAccount: (password) => request('DELETE', '/account', { password }),
+  checkDeletePassword: (password) => request('DELETE', '/account', { password, check_only: true }),
 
   crew: () => request('GET', '/crew'),
   addCrewmate: (code) => request('POST', '/crew', { code }),

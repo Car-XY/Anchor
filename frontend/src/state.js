@@ -15,8 +15,19 @@ export const state = {
   justLogged: null, // "habitId|date" of the last tick, for the fill-in animation
 };
 
+// deletes waiting on their Undo toast (ui/feedback.js). the server still has these items, so every
+// overview goes through here or the next tick would bring them back
+export const hiding = new Set();
+
+let loadedOn = ''; // the calendar day the overview is from
+/** midnight has passed since the overview was loaded, so its "today" is yesterday */
+export const dayMoved = () => !!state.overview && loadedOn !== new Date().toDateString();
+
 export function setState(patch) {
+  if (patch.overview) for (const hide of hiding) patch = { ...patch, overview: hide(patch.overview) };
   Object.assign(state, patch);
+  // a copy saved offline can be from an earlier day, so go by the date inside it
+  if (patch.overview) loadedOn = (patch.overview.offline ? new Date(`${patch.overview.today}T12:00`) : new Date()).toDateString();
   if ('theme' in patch) store.set('anchor.theme', state.theme);
   if ('goalId' in patch) store.set('anchor.goal', state.goalId);
   listeners.forEach((fn) => fn(state, patch));

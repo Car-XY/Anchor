@@ -2,11 +2,13 @@
 // home screen) at each habit's reminder time if it isn't held yet. this runs while Anchor is open,
 // in a tab, the installed app or the Electron window. reminders with the app fully closed would
 // need web push from the server, which isn't set up yet
-import { state } from '../state.js';
-import { store } from './util.js';
+import { api } from '../api.js';
+import { setState, state } from '../state.js';
+import { iso, store } from './util.js';
 
 const KEY = 'anchor.reminders';
 let timer = 0;
+let freshFor = ''; // the day the overview was last fetched for, so it's asked for once after midnight
 
 export const notificationsSupported = () => 'Notification' in window;
 export const remindersOn = () => notificationsSupported() && store.get(KEY, false) && Notification.permission === 'granted';
@@ -26,9 +28,19 @@ export async function setReminders(on) {
 
 const pad = (n) => String(n).padStart(2, '0');
 
-function check() {
+async function check() {
   if (!remindersOn() || !state.user || !state.overview) return;
   const now = new Date();
+  // left open overnight: yesterday's ticks would make today's habits look done
+  if (state.overview.today !== iso(now) && freshFor !== iso(now)) {
+    freshFor = iso(now);
+    try {
+      setState({ overview: await api.overview() });
+    } catch {
+      return void (freshFor = ''); // offline: try again at the next check
+    }
+    if (!state.user) return;
+  }
   const hhmm = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
   const today = state.overview.today;
   const sentKey = `anchor.reminded.${state.user.id}`;
@@ -58,6 +70,11 @@ function check() {
   sent.ids.push(...due.map((h) => h.id));
   store.set(sentKey, sent);
 }
+
+// a tap on a reminder shown by the service worker (public/sw.js)
+navigator.serviceWorker?.addEventListener('message', (e) => {
+  if (e.data === 'open-today') location.hash = '#today';
+});
 
 export function startReminders() {
   clearInterval(timer);

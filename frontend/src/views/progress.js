@@ -1,10 +1,11 @@
 import { api } from '../api.js';
 import { anchorSvg, orbit } from '../anchors/anchors.js';
-import { $, addDays, esc, fmt, inRange, isDue, parse, pct, plural } from '../lib/util.js';
+import { $, addDays, esc, fmt, fmtDate, inRange, isDue, parse, pct, plural } from '../lib/util.js';
 import { liveGoals, metres, setState, state } from '../state.js';
-import { flourishFor, tierFor } from '../lib/progression.js';
+import { milesOf, tierFor, wearOf } from '../lib/progression.js';
 import { shipSvg } from '../scene/ships.js';
-import { toast } from '../ui/feedback.js';
+import { saveTick, tickAttrs, toast, undo } from '../ui/feedback.js';
+import { announceVoyage } from '../ui/voyage.js';
 
 const CHALLENGER = 10935;
 const TOP = 84; // where the surface is in the deep chart
@@ -13,15 +14,18 @@ const BAND_COLOURS = ['#6f9cb0', '#4c7891', '#335a73', '#223f56', '#14273a'];
 
 let root;
 let scrolled = false;
+const RECENT = 120; // days in the logbook to begin with. a whole year of many habits takes seconds on a phone
+let wholeYear = false;
 
 export const progress = {
   eyebrow: () => 'Progress',
   title: () => (state.overview ? `${metres(state.overview.summary.depth)} down` : 'Progress'),
-  sub: () => 'How deep each anchor has gone, and every day in the logbook. Every habit you hold drops its anchor 10 m.',
+  sub: () => 'How deep each anchor has gone, and every day so far. Every habit you hold drops its anchor 10 m.',
 
   mount(el) {
     root = el;
     scrolled = false;
+    wholeYear = false;
     root.innerHTML = `
       <div data-deep></div>
       <div class="stat-strip mt-12" data-stats data-stagger></div>
@@ -33,7 +37,7 @@ export const progress = {
       </section>
       <section class="mt-16">
         <div class="mb-4 flex flex-wrap items-end justify-between gap-4">
-          <div><div class="eyebrow mb-2">Logbook</div><h2 class="title-md">Every day, every habit</h2></div>
+          <div><div class="eyebrow mb-2">Day by day</div><h2 class="title-md">Every day, every habit</h2></div>
           <div class="flex flex-wrap items-center gap-5 eyebrow">
             <span class="inline-flex items-center gap-2"><i class="inline-block size-[10px] rounded-full bg-sea"></i>Held</span>
             <span class="inline-flex items-center gap-2"><i class="inline-block size-[10px] rounded-full border-2 border-sea opacity-50"></i>Missed</span>
@@ -42,9 +46,18 @@ export const progress = {
             <span>Click or press Enter on a past day to correct it</span>
           </div>
         </div>
+        <button type="button" class="btn btn-sm mb-4" data-earlier hidden>Show the whole year</button>
         <div class="overflow-x-auto" data-scroll></div>
       </section>`;
     $('[data-scroll]', root).addEventListener('click', onLogClick);
+    $('[data-earlier]', root).addEventListener('click', () => {
+      wholeYear = true;
+      const sc = $('[data-scroll]', root);
+      const fromEnd = sc.scrollWidth - sc.scrollLeft;
+      renderLog(state.overview);
+      sc.scrollLeft = sc.scrollWidth - fromEnd; // the same days stay on screen
+      sc.querySelector('.c.can[tabindex="0"]')?.focus({ preventScroll: true });
+    });
     root.addEventListener('click', (e) => {
       const col = e.target.closest('[data-open-goal]');
       if (!col) return;
@@ -79,7 +92,7 @@ function renderStats(ov) {
   $('[data-stats]', root).innerHTML = `
     <div><div class="big-num">${Number(s.depth).toLocaleString()}<small>m</small></div><div class="eyebrow">Total depth</div><em>Every anchor added together</em></div>
     <div><div class="big-num">${s.deepest ? Number(s.deepest.depth).toLocaleString() : 0}<small>m</small></div><div class="eyebrow">Deepest anchor</div><em>${s.deepest ? esc(s.deepest.title) : 'Hold a habit to start'}</em></div>
-    <div><div class="big-num">${Number(s.week).toLocaleString()}<small>m</small></div><div class="eyebrow">This week</div><em>${pct(s.hold_rate_7)} of due habits held</em></div>
+    <div><div class="big-num">${Number(s.week).toLocaleString()}<small>m</small></div><div class="eyebrow">Last 7 days</div><em>${pct(s.hold_rate_7)} of due habits held</em></div>
     <div><div class="big-num">${s.days_aboard}</div><div class="eyebrow">Days aboard</div><em>${s.reflections_30} journal ${s.reflections_30 === 1 ? 'entry' : 'entries'} this month</em></div>`;
 }
 
@@ -100,19 +113,21 @@ function renderDeep(ov) {
         .map((g) => {
           const y = yFor(g.depth, zones);
           return `<button class="deep-col" style="height:${height}px" data-open-goal="${g.id}" title="${esc(g.title)}: ${metres(g.depth)}. Open on Today">
-            <span class="boat">${shipSvg(g.color, { style: g.style, tier: tierFor(g.depth), flourish: flourishFor(g.streak), uid: `prog${g.id}`, width: 88 })}</span>
+            <span class="boat">${shipSvg(g.color, { style: g.style, tier: tierFor(milesOf(g)), wear: wearOf(g), uid: `prog${g.id}`, width: 96 })}</span>
             <span class="name">${esc(g.title)}</span>
             <span class="chainline" style="top:${TOP - 4}px;height:${Math.max(0, y - TOP + 4)}px"></span>
-            <span class="drop" style="--c:${g.color};top:${y - 6}px">${anchorSvg(g.style, g.color, { size: 38, shadow: false })}<span class="lbl num">${metres(g.depth)}</span></span>
+            <span class="drop" style="--c:${g.color};top:${y - 6}px">${anchorSvg(g.style, g.color, { size: 38, shadow: false })}<span class="lbl num">${g.depth ? metres(g.depth) : 'At the surface'}</span></span>
           </button>`;
         })
         .join('')
     : `<div class="grid flex-1 place-items-center px-6 text-center text-white/90" style="height:${height}px"><p class="max-w-[36ch]">Set a goal and hold a habit to see your first anchor sink.</p></div>`;
+  const across = $('.deep-cols', root)?.scrollLeft ?? 0;
   $('[data-deep]', root).innerHTML = `
     <div class="deep" style="background:${bg}">
       <div class="deep-axis" style="height:${height}px"><div style="top:0;height:${TOP}px;color:#0e2a3f"><b>Surface</b><span>0 m</span></div>${axis}</div>
       <div class="deep-cols">${cols}</div>
     </div>`;
+  $('.deep-cols', root).scrollLeft = across;
 }
 
 function renderGoals(ov) {
@@ -122,8 +137,8 @@ function renderGoals(ov) {
       return `<article class="goal-prog" style="--c:${g.color}">
         ${orbit(g, { size: 72, frac: z.progress, width: 5 })}
         <div class="min-w-0">
-          <div class="flex items-baseline justify-between gap-3">
-            <h3 class="truncate text-[19px]">${esc(g.title)}</h3>
+          <div class="flex flex-wrap items-baseline justify-between gap-x-3">
+            <h3 class="text-[19px]">${esc(g.title)}</h3>
             <span class="eyebrow whitespace-nowrap"><span class="gold">${metres(g.depth)}</span> · ${esc(z.name)}</span>
           </div>
           <div class="bar mt-3"><i style="width:${Math.round(z.progress * 100)}%"></i></div>
@@ -131,7 +146,7 @@ function renderGoals(ov) {
           <div class="trio">
             <div title="Days in a row that every habit under this goal was held. One missed habit resets it, so it can be low while the hold rate is high."><b>${g.streak}</b><span class="eyebrow" data-tip>${g.streak === 1 ? 'day' : 'days'} fully held</span></div>
             <div title="Share of scheduled habit-days held over the last 30 days."><b>${pct(g.rate30)}</b><span class="eyebrow" data-tip>held, 30 days</span></div>
-            <div title="Metres this anchor dropped in the last 7 days (10 m per habit held)."><b>${g.week} m</b><span class="eyebrow" data-tip>this week</span></div>
+            <div title="Metres this anchor dropped in the last 7 days (10 m per habit held)."><b>${g.week} m</b><span class="eyebrow" data-tip>7 days</span></div>
           </div>
         </div>
       </article>`;
@@ -148,15 +163,18 @@ function renderLog(ov) {
   if (ends.length && ends.at(-1) > last) last = ends.at(-1);
   if (last > addDays(today, 45)) last = addDays(today, 45);
   if (first < addDays(last, -365)) first = addDays(last, -365);
+  const recent = addDays(today, -RECENT);
+  $('[data-earlier]', root).hidden = wholeYear || first >= recent;
+  if (!wholeYear && first < recent) first = recent;
 
   const days = [];
   for (let d = first; d <= last; d = addDays(d, 1)) days.push(d);
   const todayIdx = days.indexOf(today);
 
-  let o = `<div class="tl" role="group" aria-label="Logbook. Use the arrow keys to move between days and habits." style="--n:${days.length}"><div class="lab blank"></div>`;
+  let o = `<div class="tl" role="group" aria-label="Every day, every habit. Use the arrow keys to move between days and habits." style="--n:${days.length}"><div class="lab blank"></div>`;
   days.forEach((d, i) => {
     const date = parse(d);
-    o += `<div class="mh">${i === 0 || date.getDate() === 1 ? date.toLocaleDateString(undefined, { month: 'short' }) : ''}</div>`;
+    o += `<div class="mh">${i === 0 || date.getDate() === 1 ? fmtDate(date, { month: 'short' }) : ''}</div>`;
   });
   o += '<div class="lab" style="color:var(--faint);font-weight:550">Habit</div>';
   days.forEach((d) => {
@@ -164,6 +182,7 @@ function renderLog(ov) {
     o += `<div class="dh${d === today ? ' now' : ''}${wd % 6 === 0 ? ' we' : ''}">${parse(d).getDate()}</div>`;
   });
 
+  const names = days.map((d) => fmt(d));
   for (const g of ov.goals.filter((x) => x.status !== 'archived')) {
     o += `<div class="lab goal gh">${anchorSvg(g.style, g.color, { size: 14, shadow: false })}<span>${esc(g.title)}</span></div>`;
     days.forEach((d) => (o += `<div class="gh${d === today ? ' c now' : ''}"></div>`));
@@ -184,9 +203,9 @@ function renderLog(ov) {
         cls += ` can ${held ? 'done' : part ? 'part' : rest ? '' : d === today ? 'open' : 'miss'}${rest ? ' rest' : ''}`;
         const prev = days[i - 1];
         if (held && prev && done.has(prev)) cls += ' join';
-        const label = `${h.title}, ${fmt(d)}: ${held ? 'held' : part ? `${amount} of ${h.target}${h.unit ? ` ${h.unit}` : ''}` : rest ? 'rest day' : d === today ? 'not yet' : 'missed'}`;
+        const label = `${h.title}, ${names[i]}: ${held ? 'held' : part ? `${amount} of ${h.target}${h.unit ? ` ${h.unit}` : ''}` : rest ? 'rest day' : d === today ? 'not yet' : 'missed'}`;
         // real buttons, so the logbook works from the keyboard too
-        o += `<button type="button" class="${cls}" style="--c:${h.color}${part ? `;--p:${part}%` : ''}" data-h="${h.id}" data-d="${d}" data-col="${i}" tabindex="-1" title="${esc(label)}" aria-label="${esc(label)}" aria-pressed="${held}"><i></i></button>`;
+        o += `<button type="button" class="${cls}" style="--c:${h.color}${part ? `;--p:${part}%` : ''}" data-h="${h.id}" data-d="${d}" ${tickAttrs(h.id, d)} data-col="${i}" tabindex="-1" title="${esc(label)}" aria-label="${esc(label)}" aria-pressed="${held}"><i></i></button>`;
       });
     }
   }
@@ -250,25 +269,19 @@ async function onLogClick(e) {
   const day = cell.dataset.d;
   const h = state.overview.habits.find((x) => x.id === id);
   const on = !h.done.includes(day);
-  try {
+  await saveTick(id, day, async () => {
+    const before = state.overview;
     const ov = await api.setLog(id, day, on);
     setState({ overview: ov, justLogged: on ? `${id}|${day}` : null });
     root && $(`[data-h="${id}"][data-d="${day}"]`, root)?.focus({ preventScroll: true });
-    toast(on ? `Logged "${h.title}" for ${fmt(day)}` : `Cleared "${h.title}" for ${fmt(day)}`, on ? 'ok' : 'info', {
+    toast(on ? `Logged “${h.title}” for ${fmt(day)}` : `Cleared “${h.title}” for ${fmt(day)}`, on ? 'ok' : 'info', {
       action: {
         label: 'Undo',
-        async run() {
-          try {
-            setState({ overview: await api.setLog(id, day, !on), justLogged: null });
-          } catch (err) {
-            toast(err.message, 'danger');
-          }
-        },
+        run: () => saveTick(id, day, () => undo(async () => setState({ overview: await api.setLog(id, day, !on), justLogged: null }))),
       },
     });
-  } catch (err) {
-    toast(err.message, 'danger');
-  }
+    if (on) announceVoyage(before, ov, h.goal_id);
+  });
 }
 
 // patterns from the last 12 weeks, worked out on the server (services/metrics.py -> insights)
@@ -301,7 +314,11 @@ function renderInsights(ov) {
         <div class="eyebrow mb-3">Held by weekday</div>
         <div class="wk-bars">${bars}</div>
         <div class="eyebrow mt-8 mb-3">Weekly hold rate, oldest to this week</div>
-        <div class="trend">${trend}</div>
+        <div class="trend-box">
+          <div class="trend-y" aria-hidden="true"><span>100%</span><span>50%</span><span>0%</span></div>
+          <div class="trend">${trend}</div>
+          <div class="trend-x" aria-hidden="true"><span>${fmt(ins.weeks[0].start)}</span><span>This week</span></div>
+        </div>
       </div>
       <ul class="ins-list">${notes.map((n) => `<li>${n}</li>`).join('') || '<li>Not enough history for patterns yet. Give it a couple of weeks.</li>'}</ul>
     </div>`;

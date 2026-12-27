@@ -9,12 +9,13 @@ import { anchorSvg } from './anchors/anchors.js';
 import { mountBuddy } from './companion/buddy.js';
 import { applyDaylight } from './lib/daylight.js';
 import { grow } from './lib/motion.js';
+import { forgetOfflineCopy, keepOverview, registerOffline } from './lib/offline.js';
 import { startReminders, stopReminders } from './lib/reminders.js';
 import { initSound, playGoalComplete, playHeld, setAmbientSea, setSoundSession } from './lib/sound.js';
 import { $, $$, pct, prefersReducedMotion, store, timeOfDay } from './lib/util.js';
 import { createOcean } from './ocean/ocean.js';
-import { SEA, goalHabits, metres, noSeaData, seaLabel, seaState, setState, state, subscribe } from './state.js';
-import { flushDeletes, toast } from './ui/feedback.js';
+import { SEA, dayMoved, goalHabits, metres, noSeaData, seaLabel, seaState, setState, state, subscribe } from './state.js';
+import { clearUndos, flushDeletes, toast, working } from './ui/feedback.js';
 import { maybeTour, openLegend } from './ui/help.js';
 import { renderAuth } from './views/auth.js';
 import { crewView } from './views/crew.js';
@@ -64,6 +65,12 @@ const resolvedTheme = () => (state.theme === 'system' ? (darkQuery.matches ? 'da
 
 function applyTheme() {
   const root = document.documentElement;
+  // picking a theme changes everything at once. the slow fades are for the daylight moving on
+  if (root.dataset.shown && root.dataset.shown !== resolvedTheme()) {
+    root.classList.add('swapping');
+    requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('swapping')));
+  }
+  root.dataset.shown = resolvedTheme();
   if (state.theme === 'system') delete root.dataset.theme;
   else root.dataset.theme = state.theme;
   ocean?.setPalette(resolvedTheme(), timeOfDay());
@@ -109,7 +116,7 @@ function heldChime(s, key) {
   playHeld();
   if (anchored && current !== today) {
     setTimeout(playGoalComplete, 450);
-    toast(`Anchor set for "${goal.title}". Every habit held today`, 'ok');
+    toast(`Anchor set for “${goal.title}”. Every habit held today`, 'ok');
   }
 }
 addEventListener('anchor:goal-done', () => playGoalComplete());
@@ -138,7 +145,7 @@ function renderRailFoot() {
   $('#railFoot').innerHTML = s
     ? `<div class="px-1 pb-1"><div class="eyebrow" title="Every anchor's depth added together">Total dropped</div>
         <div class="mt-1.5 text-[26px] leading-none font-semibold tracking-[-0.035em] text-ink num">${metres(s.depth)}</div>
-        <div class="mt-2 text-[12.5px]">+${Number(s.week).toLocaleString()} m this week</div>
+        <div class="mt-2 text-[12.5px]">+${Number(s.week).toLocaleString()} m in 7 days</div>
         ${deepest ? `<div class="mt-1 text-[12.5px]" title="Your deepest anchor">Deepest: ${deepest.zone.name}</div>` : ''}</div>`
     : '';
 }
@@ -152,11 +159,12 @@ function renderTools() {
     : s?.hold_rate_7 == null
       ? 'Once you have a few days logged, the sea follows how well your habits held over the last 7 days.'
       : `You held ${pct(s.hold_rate_7)} of due habits ${(s.sea_days ?? 7) >= 7 ? 'over the last 7 days' : `over the ${s.sea_days === 1 ? 'one day' : `${s.sea_days} days`} you've tracked so far (the sea looks back up to 7)`}. 75% or more keeps the harbour calm; under 45% brings a storm.`;
-  const preview = state.seaPreview !== 'auto' ? ' This is a preview. It goes back to your own sea when you reload or pick “From my habits”.' : '';
+  const preview = state.seaPreview !== 'auto' ? ' This is a preview. It goes back to your own sea when you reload, leave Settings or pick “From my habits”.' : '';
   const open = $('#seaCtl')?.open;
+  const picking = open && document.activeElement?.name === 'seaPick';
   const name = seaLabel();
   $('#tools').innerHTML = `
-    <details class="relative" id="seaCtl"${open ? ' open' : ''}>
+    <details class="relative" id="seaCtl"${open ? ' open data-still' : ''}>
       <summary class="chip" aria-label="Sea state: ${name}"><svg width="18" height="12" viewBox="0 0 18 12" aria-hidden="true"><path d="M1 7c2-3 4-3 5.3 0S10 10 12 7s3.5-3 5 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>${name}</summary>
       <div class="popover">
         <h3 class="mb-1 text-[21px]">${name}</h3>
@@ -171,12 +179,17 @@ function renderTools() {
     </details>
     <button type="button" class="help-btn" data-legend aria-label="What do the ocean words mean?" title="What does this mean?">?</button>
     <a class="icon-btn solid min-[821px]:hidden" href="#settings" aria-label="Settings">${icon('settings', 19)}</a>`;
+  if (picking) $('#seaCtl input:checked').focus();
+  $('#seaCtl').addEventListener('toggle', (e) => e.target.open || delete e.target.dataset.still);
 }
 
 document.addEventListener('change', (e) => {
   if (e.target.name === 'seaPick') setState({ seaPreview: e.target.value });
 });
 document.addEventListener('click', (e) => {
+  // dotted underlines explain themselves on hover, and on tap for phones
+  const tip = e.target.closest('[data-tip]')?.closest('[title]');
+  if (tip) toast(tip.title, 'info');
   if (e.target.closest('[data-legend]')) openLegend();
   const ctl = $('#seaCtl');
   if (ctl?.open && !ctl.contains(e.target)) ctl.open = false;
@@ -198,6 +211,24 @@ function renderHeader(view, key = current && Object.keys(VIEWS).find((k) => VIEW
   $('#viewSub').hidden = !sub;
 }
 
+// the overview didn't load: say so and offer another go, instead of an empty page
+function loadFailed() {
+  const box = document.createElement('div');
+  box.className = 'empty';
+  box.innerHTML = '<h3>Your anchors didn\'t load</h3><p>Check your connection. Everything you\'ve logged is safe.</p><button type="button" class="btn btn-primary mt-4">Try again</button>';
+  box.querySelector('button').onclick = () => enterApp(state.user);
+  $('#view .view').replaceChildren(box);
+}
+
+// Escape closes an open menu and hands the focus back to its button
+addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  $$('details.menu[open]').forEach((d) => {
+    d.open = false;
+    d.querySelector('summary').focus();
+  });
+});
+
 function route() {
   if (!state.user) return;
   let key = location.hash.slice(1);
@@ -213,6 +244,7 @@ function route() {
     // Back or a link to another page closes whatever was open on the old one, so no dialog or
     // menu is left floating over a different view
     $$('dialog[open]').forEach((d) => d.close());
+  $$('#goalDlg, #habitDlg, #pauseDlg, #waypointDlg, #thenNowDlg, #zipDlg, #logbookDlg, #entryDlg, #shipyardDlg').forEach((d) => d.replaceChildren());
     $$('details.menu[open]').forEach((d) => (d.open = false));
     if (document.activeElement && document.activeElement !== document.body && !document.activeElement.closest('#nav')) document.activeElement.blur();
     current?.unmount?.();
@@ -228,6 +260,7 @@ function route() {
   document.title = key === 'today' ? 'Anchor' : `${LABELS[key]} · Anchor`;
   buddy.show(key !== 'debrief');
   view.update();
+  if (!state.overview) loadFailed();
   if (fresh) {
     // replay the header's rise and let the new page's charts build themselves
     const header = $('main > header');
@@ -239,6 +272,7 @@ function route() {
 }
 addEventListener('hashchange', route);
 
+subscribe((s, patch) => patch.overview && keepOverview());
 subscribe((s, patch) => {
   if ('theme' in patch) applyTheme();
   if (patch.justLogged) heldChime(s, patch.justLogged);
@@ -255,8 +289,23 @@ subscribe((s, patch) => {
   }
 });
 
+// days follow the timezone saved on the account. signing in sets it, but people stay signed in while
+// they travel, so match this device whenever the app is opened or comes back to the front
+async function matchTimezone() {
+  const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
+  if (!state.user || !timeZone || state.user.timezone === timeZone || !navigator.onLine) return false;
+  try {
+    const { user } = await api.updateAccount({ timezone: timeZone });
+    setState({ user });
+    toast(`Timezone changed to ${user.timezone.replaceAll('_', ' ')} to match this device`);
+    return true;
+  } catch {
+    return false; // tried again next time
+  }
+}
+
 // login state
-async function enterApp(user, { welcome } = {}) {
+async function enterApp(user, { welcome, loading = working('Loading your anchors…', { delay: 400 }) } = {}) {
   setState({ user });
   setSoundSession(true);
   $('#auth').hidden = true;
@@ -264,10 +313,13 @@ async function enterApp(user, { welcome } = {}) {
   renderNav();
   try {
     await syncOutbox({ quiet: true });
+    await matchTimezone();
     const [overview, companion] = await Promise.all([api.overview(), api.companion()]);
     setState({ overview, companion });
+    if (welcome) loading.done(welcome);
+    else loading.close();
   } catch (err) {
-    toast(err.message, 'danger');
+    loading.fail(err.message);
   }
   applySea({ instant: true });
   renderTools();
@@ -277,16 +329,22 @@ async function enterApp(user, { welcome } = {}) {
   route();
   buddy.start();
   startReminders();
-  maybeTour(() => welcome && toast(welcome, 'ok'));
+  maybeTour();
 }
 
-function showAuth() {
+function showAuth({ forget = true } = {}) {
+  if (forget) forgetOfflineCopy().catch(() => {});
   setSoundSession(false);
   buddy.stop();
   stopReminders();
   current?.unmount?.();
   current = null;
   setState({ user: null, overview: null });
+  // leave nothing of theirs behind: the next login shows the app before its own data has loaded
+  $('#view').replaceChildren();
+  ['#viewEyebrow', '#viewTitle', '#viewSub', '#tools', '#railFoot'].forEach((sel) => $(sel).replaceChildren());
+  $$('dialog[open]').forEach((d) => d.close());
+  clearUndos();
   $('#app').hidden = true;
   $('#auth').hidden = false;
   applySea({ instant: true });
@@ -297,20 +355,23 @@ function showAuth() {
 }
 
 window.addEventListener('anchor:signed-out', () => state.user && showAuth());
-window.addEventListener('anchor:logout', async () => {
+// detail.failed: puts the Log out button back when we're still logged in
+window.addEventListener('anchor:logout', async ({ detail }) => {
   await flushDeletes();
+  await flushOutbox(); // anything that still can't be sent waits for this person's next login
   try {
     await api.logout();
-  } catch {
-    /* already logged out */
+  } catch (err) {
+    // 401: already logged out. anything else means the session is still open, so don't say otherwise
+    if (err.status !== 401) {
+      detail?.failed?.();
+      return toast(`You're still logged in. ${err.message}`, 'danger');
+    }
   }
-  // forget the cached session/overview so the next person on this device doesn't see them offline
-  localStorage.removeItem('anchor.outbox');
-  if ('caches' in window) caches.keys().then((keys) => keys.forEach((k) => caches.delete(k))).catch(() => {});
   // back to a plain URL, so the next person to sign in doesn't land on #settings
   history.replaceState(null, '', location.pathname + location.search);
   showAuth();
-  toast('Logged out');
+  toast('Logged out', 'ok');
 });
 
 // fields with a length cap show a counter as they get close, so nothing is cut off silently
@@ -336,7 +397,7 @@ document.addEventListener('input', (e) => {
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', async () => {
   if (document.hidden) return void (hiddenAt = Date.now());
-  if (state.user && Date.now() - hiddenAt > 10 * 60 * 1000) {
+  if (state.user && ((await matchTimezone()) || dayMoved() || Date.now() - hiddenAt > 10 * 60 * 1000)) {
     try {
       setState({ overview: await api.overview() });
     } catch {
@@ -348,32 +409,37 @@ document.addEventListener('visibilitychange', async () => {
 
 applyTheme();
 (async () => {
+  const loading = working('Loading Anchor…', { delay: 400 });
   try {
     const { user } = await api.session();
-    if (user) await enterApp(user);
-    else showAuth();
-  } catch (err) {
+    if (user) return await enterApp(user, { loading });
     showAuth();
-    toast(err.message, 'danger');
+    loading.close();
+  } catch (err) {
+    showAuth({ forget: false }); // the server didn't answer, which doesn't mean they're logged out
+    loading.fail(err.message);
   }
 })();
 
 // send any ticks made while offline
 async function syncOutbox({ quiet } = {}) {
-  const n = pendingTicks();
-  if (!n) return;
-  const ov = await flushOutbox();
-  if (ov && state.user) setState({ overview: ov });
-  if (!quiet && !pendingTicks()) toast(`Back online · synced ${n} offline ${n === 1 ? 'tick' : 'ticks'}`, 'ok');
+  const sent = await flushOutbox((overview) => state.user && setState({ overview }));
+  if (pendingTicks()) return; // the timer below tries again
+  if (sent && !quiet) toast(`Back online · synced ${sent} offline ${sent === 1 ? 'change' : 'changes'}`, 'ok');
 }
-addEventListener('online', () => state.user && syncOutbox());
-addEventListener('offline', () => state.user && toast("You're offline. Ticks are saved and will sync when you're back.", 'info'));
+addEventListener('online', () => state.user && (state.overview ? syncOutbox() : enterApp(state.user)));
+// the browser can say it's online while requests fail, so saved ticks also retry on a timer. the
+// same timer brings in the new day if the app is left open past midnight
+setInterval(async () => {
+  if (!state.user || document.hidden) return;
+  if (pendingTicks()) await syncOutbox();
+  if (dayMoved()) api.overview().then((overview) => setState({ overview })).catch(() => {});
+}, 60 * 1000);
+addEventListener('offline', () => state.user && toast("You're offline. Ticks and amounts are saved and will sync when you're back.", 'info'));
 
 // install + offline: the service worker keeps the app shell and your last overview, and
 // replays habit ticks made offline once you're back (see public/sw.js and api.js)
-if ('serviceWorker' in navigator && location.protocol !== 'file:' && !import.meta.env.DEV) {
-  addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
-}
+registerOffline();
 
 // skip link: the hash is the router, so focus the page content directly instead of linking to #main
 document.querySelector('[data-skip]')?.addEventListener('click', () => {

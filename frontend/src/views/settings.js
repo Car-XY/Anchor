@@ -3,7 +3,9 @@ import { ANIMALS, animalSvg } from '../companion/animals.js';
 import { dayGradient, daylightOn, previewDaylight } from '../lib/daylight.js';
 import { $, esc, store } from '../lib/util.js';
 import { SEA, seaState, setState, state } from '../state.js';
-import { attempt, confirmDialog, toast } from '../ui/feedback.js';
+import { sizeText } from '../lib/media.js';
+import { attempt, busy, confirmDialog, toast } from '../ui/feedback.js';
+import { entryCount, offerOn, setOffer } from '../ui/logbook.js';
 import { notificationsSupported, remindersOn, setReminders } from '../lib/reminders.js';
 import { ambientVolume, playHeld, setAmbientVolume, setSoundOn, soundOn } from '../lib/sound.js';
 
@@ -17,10 +19,11 @@ export const settings = {
   mount(el) {
     root = el;
     const c = state.user.companion;
+    const lb = state.overview?.logbook;
     root.innerHTML = `
       <div class="max-w-[1000px]">
         <section class="set-sec">
-          <div><div class="eyebrow mb-2">Companion</div><p class="m-0 text-[14px] text-muted">Follows you around the app, shares tips from your data every so often, and runs your debriefs. Click it any time for a tip.</p></div>
+          <div><div class="eyebrow mb-2">Companion</div><p class="m-0 text-[14px] text-muted">Follows you around the app, shares tips from your data every so often, and runs your debriefs. Click it any time to chat.</p>${state.companion.configured ? '<p class="mt-3 mb-0 text-[13px] text-faint">Its answers come from an AI model through OpenRouter, which is sent your goals, habits, latest journal entries and this chat. Your username and logbook are never sent.</p>' : ''}</div>
           <div>
           <div class="pick mb-6" role="radiogroup" aria-label="Character">
             ${Object.entries(ANIMALS).map(([key, a]) => `
@@ -93,6 +96,16 @@ export const settings = {
         </section>
 
         <section class="set-sec">
+          <div><div class="eyebrow mb-2">Logbook</div><p class="m-0 text-[14px] text-muted">${lb ? `${entryCount(lb.count)}, using ${sizeText(lb.used)} of ${sizeText(lb.limit)}. ` : ''}Only you can see it, and your companion doesn’t read it.</p></div>
+          <div>
+          <label class="flex cursor-pointer items-center justify-between gap-4">
+            <span><b class="block text-[15px]">Offer to add to the logbook</b><span class="text-sm text-muted">Once a day, after the first habit you hold. You can always add from the book next to a held habit.</span></span>
+            <input type="checkbox" class="switch" data-offer${offerOn() ? ' checked' : ''}>
+          </label>
+          </div>
+        </section>
+
+        <section class="set-sec">
           <div><div class="eyebrow mb-2">Performance</div></div>
           <div>
           <label class="flex cursor-pointer items-center justify-between gap-4">
@@ -111,7 +124,7 @@ export const settings = {
           </dl>
           <div class="mt-4 flex flex-wrap gap-2">
             <button class="btn" data-sync-tz>Use this device's timezone</button>
-            <button class="btn btn-danger" data-logout>Log out</button>
+            <button class="btn" data-logout>Log out</button>
           </div>
           <details class="mt-8 border-t border-line pt-6">
             <summary class="cursor-pointer font-semibold">Change password</summary>
@@ -146,8 +159,17 @@ export const settings = {
 
     root.addEventListener('change', async (e) => {
       const t = e.target;
-      if (t.name === 'animal') return saveCompanion({ animal: t.value }, `${ANIMALS[t.value].label} it is.`);
-      if (t.matches('[data-roam]')) return saveCompanion({ roam: t.checked });
+      // these two change straight away, so put them back if the save fails
+      if (t.name === 'animal') {
+        const saved = await saveCompanion({ animal: t.value }, `${ANIMALS[t.value].label} it is.`);
+        const was = !saved && $(`#an-${state.user?.companion.animal}`, root);
+        if (was) was.checked = true;
+        return;
+      }
+      if (t.matches('[data-roam]')) {
+        if (!(await saveCompanion({ roam: t.checked }))) t.checked = !!state.user?.companion.roam;
+        return;
+      }
       if (t.matches('[data-reminders]')) {
         const on = await setReminders(t.checked);
         t.checked = on;
@@ -160,6 +182,7 @@ export const settings = {
         if (t.checked) playHeld(); // a quick sample so you know it's working
         return;
       }
+      if (t.matches('[data-offer]')) return setOffer(t.checked);
       if (t.matches('[data-lowpower]')) {
         store.set('anchor.lowPower', t.checked);
         return location.reload();
@@ -193,18 +216,29 @@ export const settings = {
       const errEl = $('[data-name-err]', root);
       if (!name) return (errEl.textContent = 'Give your companion a name.');
       const ok = $('[data-name-ok]', root);
+      const free = busy($('button', e.target), 'Saving…');
+      if (!free) return;
       ok.textContent = '';
-      if (await saveCompanion({ name }, `Say hi to ${name}.`, errEl)) {
+      const saved = await saveCompanion({ name }, `Say hi to ${name}.`, errEl);
+      free();
+      if (saved) {
         ok.textContent = 'Saved';
         setTimeout(() => (ok.textContent = ''), 2500);
       }
     });
-    $('[data-sync-tz]', root).addEventListener('click', async () => {
+    $('[data-sync-tz]', root).addEventListener('click', async (e) => {
+      const free = busy(e.currentTarget, 'Updating…');
+      if (!free) return;
       const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const res = await attempt(() => api.updateAccount({ timezone }));
+      const res = await attempt(async () => {
+        const { user } = await api.updateAccount({ timezone });
+        setState({ user });
+        $('[data-tz]', root).textContent = user.timezone;
+        return { user, overview: await api.overview() };
+      });
+      free();
       if (res) {
-        setState({ user: res.user, overview: await api.overview() });
-        $('[data-tz]', root).textContent = res.user.timezone;
+        setState(res);
         toast(`Timezone set to ${res.user.timezone}`, 'ok');
       }
     });
@@ -218,7 +252,11 @@ export const settings = {
       if (next.length < 8) problems.push('Use at least 8 characters for the new password.');
       if (next !== again) problems.push("The new passwords don't match.");
       if (problems.length) return (err.innerHTML = problems.map((p) => `<span class="block">${p}</span>`).join(''));
-      if (await attempt(() => api.changePassword(cur, next, again), { errorEl: err })) {
+      const free = busy($('[type=submit]', f), 'Changing password…');
+      if (!free) return;
+      const changed = await attempt(() => api.changePassword(cur, next, again), { errorEl: err });
+      free();
+      if (changed) {
         f.reset();
         f.closest('details').open = false;
         toast('Password changed', 'ok');
@@ -226,20 +264,29 @@ export const settings = {
     });
     $('[data-del-account]', root).addEventListener('submit', async (e) => {
       e.preventDefault();
-      const err = $('.err', e.currentTarget);
+      const f = e.currentTarget;
+      const err = $('.err', f);
       const pw = $('#delPw', root).value;
+      if ($('[type=submit]', f).getAttribute('aria-busy') === 'true') return;
       if (!pw) return (err.textContent = 'Enter your password to confirm.');
       err.textContent = '';
       if (!(await attempt(() => api.checkDeletePassword(pw), { errorEl: err }))) return; // wrong password: say so before asking
       const ok = await confirmDialog({ title: 'Delete your account for good?', body: "Everything goes, and it can't be undone.", confirm: 'Delete account' });
       if (!ok) return;
-      if (await attempt(() => api.deleteAccount(pw), { errorEl: err })) {
+      const free = busy($('[type=submit]', f), 'Deleting your account…');
+      if (!free) return;
+      const gone = await attempt(() => api.deleteAccount(pw), { errorEl: err });
+      free();
+      if (gone) {
         history.replaceState(null, '', location.pathname);
         window.dispatchEvent(new CustomEvent('anchor:signed-out'));
-        toast('Your account was deleted');
+        toast('Your account was deleted', 'ok');
       }
     });
-    $('[data-logout]', root).addEventListener('click', () => window.dispatchEvent(new CustomEvent('anchor:logout')));
+    $('[data-logout]', root).addEventListener('click', (e) => {
+      const free = busy(e.currentTarget, 'Logging out…');
+      if (free) window.dispatchEvent(new CustomEvent('anchor:logout', { detail: { failed: free } }));
+    });
   },
 
   unmount() {

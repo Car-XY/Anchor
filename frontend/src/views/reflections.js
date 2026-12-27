@@ -1,23 +1,38 @@
 import { api } from '../api.js';
-import { $, esc, fmt } from '../lib/util.js';
+import { $, esc, fmt, prefersReducedMotion } from '../lib/util.js';
 import { setState, state } from '../state.js';
-import { attempt, deferDelete, toast } from '../ui/feedback.js';
+import { glideSeg } from '../lib/seg.js';
+import { logbook } from './logbook.js';
+import { attempt, busy, deferDelete, toast } from '../ui/feedback.js';
 
 let root;
 let editingId = null;
+let tab = 'entries'; // or 'logbook'
+let draft = null; // an entry you started but haven't saved. it survives leaving the page or editing another entry
 const filter = { q: '', month: '', tag: '' };
 const MOODS = ['Rough', 'Low', 'Okay', 'Good', 'Great'];
+
+/** the next visit to Journal opens on the Logbook */
+export const openLogbookTab = () => (tab = 'logbook');
+
+const PAGE = 30; // entries shown at a time
+let pages = 1;
 
 export const reflections = {
   eyebrow: () => 'Journal',
   title: () => "Ship's log",
-  sub: () => "Notes on how it's going and how you're feeling. Your companion reads these too.",
+  sub: () => (tab === 'logbook' ? 'Photos, videos, documents and notes from your habits. Only you can see them.' : "Notes on how it's going and how you're feeling. Your companion reads these too."),
 
   mount(el) {
     root = el;
     editingId = null;
     root.innerHTML = `
-      <div class="grid items-start gap-x-20 gap-y-12 min-[1101px]:grid-cols-[minmax(280px,380px)_minmax(0,1fr)]">
+      <div class="seg mb-8" role="group" aria-label="Journal section">
+        <button type="button" data-tab="entries">Entries</button>
+        <button type="button" data-tab="logbook">Logbook</button>
+      </div>
+      <div data-logbook hidden></div>
+      <div data-journal class="grid items-start gap-x-20 gap-y-12 min-[1101px]:grid-cols-[minmax(280px,380px)_minmax(0,1fr)]">
         <form class="min-[1101px]:sticky min-[1101px]:top-8" novalidate>
           <div class="eyebrow mb-2">Write</div><h2 class="title-md mb-6" data-form-title>New entry</h2>
           <div class="field"><label for="rTitle">Title <span class="opt">(optional)</span></label><input class="input" type="text" id="rTitle" maxlength="160"></div>
@@ -44,11 +59,18 @@ export const reflections = {
           <div data-entries></div>
         </div>
       </div>`;
+    logbook.mount($('[data-logbook]', root));
+    $('.seg', root).addEventListener('click', (e) => {
+      const b = e.target.closest('[data-tab]');
+      if (!b || b.dataset.tab === tab) return;
+      tab = b.dataset.tab;
+      setState({}); // the line under the title changes too
+    });
     const form = $('form', root);
     $('#rDate', form).value = state.overview?.today ?? '';
     if (state.overview) $('#rDate', form).max = state.overview.today; // no entries for days that haven't happened
     form.addEventListener('submit', save);
-    form.querySelector('[data-cancel]').addEventListener('click', resetForm);
+    form.querySelector('[data-cancel]').addEventListener('click', () => stillSaving() || resetForm());
     // clicking the picked mood again clears it
     form.querySelector('.moods').addEventListener('click', (e) => {
       const input = e.target.closest('label') && $(`#${e.target.closest('label').htmlFor}`, form);
@@ -57,15 +79,26 @@ export const reflections = {
         input.checked = false;
       }
     });
-    $('#jq', root).addEventListener('input', (e) => ((filter.q = e.target.value.trim().toLowerCase()), reflections.update()));
-    $('#jm', root).addEventListener('change', (e) => ((filter.month = e.target.value), reflections.update()));
+    fillDraft(form);
+    form.addEventListener('input', () => keepDraft(form));
+    $('#jq', root).value = filter.q; // a search you left on is still on, so show it
+    $('#jq', root).addEventListener('input', (e) => ((pages = 1), (filter.q = e.target.value.toLowerCase().trim()), reflections.update()));
+    $('#jm', root).addEventListener('change', (e) => ((pages = 1), (filter.month = e.target.value), reflections.update()));
     $('[data-tags]', root).addEventListener('click', (e) => {
       const t = e.target.closest('[data-tag]');
       if (!t) return;
+      pages = 1;
       filter.tag = filter.tag === t.dataset.tag ? '' : t.dataset.tag;
       reflections.update();
     });
     $('[data-entries]', root).addEventListener('click', (e) => {
+      if (e.target.closest('[data-older]')) {
+        const from = pages * PAGE;
+        pages++;
+        reflections.update();
+        root.querySelectorAll('[data-entries] [data-edit]')[from]?.focus({ preventScroll: true });
+        return;
+      }
       const more = e.target.closest('[data-more]');
       if (more) {
         const open = more.previousElementSibling.classList.toggle('open');
@@ -79,15 +112,26 @@ export const reflections = {
       if (del) return remove(Number(del.dataset.del));
       const tag = e.target.closest('[data-tag-pick]');
       if (tag) {
+        pages = 1;
         filter.tag = tag.dataset.tagPick;
         reflections.update();
       }
     });
   },
 
+  unmount() {
+    logbook.unmount();
+    root = null;
+  },
+
   update() {
     const ov = state.overview;
     if (!root || !ov) return;
+    $('.seg', root).querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tab === tab)));
+    glideSeg($('.seg', root));
+    $('[data-journal]', root).hidden = tab !== 'entries';
+    $('[data-logbook]', root).hidden = tab !== 'logbook';
+    if (tab === 'logbook') return logbook.update();
     if (!$('#rDate', root).value) $('#rDate', root).value = ov.today;
     $('#rDate', root).max = ov.today;
     // month picker and tag chips from what's in the journal
@@ -96,7 +140,7 @@ export const reflections = {
     $('#jm', root).innerHTML = `<option value="">All months</option>${months.map((m) => `<option value="${m}"${m === filter.month ? ' selected' : ''}>${fmt(`${m}-01`, { month: 'long', year: 'numeric' })}</option>`).join('')}`;
     const tags = [...new Set(ov.reflections.flatMap((r) => r.tags ?? []))].sort();
     if (filter.tag && !tags.includes(filter.tag)) filter.tag = '';
-    $('[data-tags]', root).innerHTML = tags.map((t) => `<button type="button" class="tag${t === filter.tag ? ' on' : ''}" data-tag="${esc(t)}" aria-pressed="${t === filter.tag}">#${esc(t)}</button>`).join('');
+    $('[data-tags]', root).innerHTML = tags.map((t) => `<button type="button" class="tag-pick${t === filter.tag ? ' on' : ''}" data-tag="${esc(t)}" aria-pressed="${t === filter.tag}">#${esc(t)}</button>`).join('');
     $('.j-filters', root).hidden = ov.reflections.length < 2;
 
     const shown = ov.reflections.filter(
@@ -108,7 +152,8 @@ export const reflections = {
     $('[data-entries]', root).innerHTML = !ov.reflections.length
       ? '<div class="empty" style="padding-top:0"><h3>Your log is empty</h3><p>A few lines each week about what held, what slipped and how you feel is plenty.</p></div>'
       : shown.length
-        ? shown.map(entry).join('')
+        ? shown.slice(0, pages * PAGE).map(entry).join('') +
+          (shown.length > pages * PAGE ? `<button type="button" class="btn" data-older>Show older entries (${shown.length - pages * PAGE})</button>` : '')
         : '<p class="muted">No entries match. Try another search or clear the filters.</p>';
   },
 };
@@ -128,7 +173,7 @@ function entry(r) {
       const long = !filter.q && (r.content.length > 700 || r.content.split('\n').length > 10);
       return `<p class="wrap-anywhere m-0 max-w-[68ch] whitespace-pre-wrap text-muted${long ? ' ref-fold' : ''}">${hl(r.content)}</p>${long ? `<button type="button" class="ref-more" data-more aria-expanded="false">Show more</button>` : ''}`;
     })()}
-    ${r.mood || r.tags?.length ? `<div class="mt-3 flex flex-wrap items-center gap-2">${r.mood ? `<span class="mood-chip">Mood ${r.mood}/5 · ${MOODS[r.mood - 1]}</span>` : ''}${(r.tags ?? []).map((t) => `<button type="button" class="tag" data-tag-pick="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
+    ${r.mood || r.tags?.length ? `<div class="mt-3 flex flex-wrap items-center gap-2">${r.mood ? `<span class="mood-chip">Mood ${r.mood}/5 · ${MOODS[r.mood - 1]}</span>` : ''}${(r.tags ?? []).map((t) => `<button type="button" class="tag-pick" data-tag-pick="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
   </article>`;
 }
 
@@ -138,6 +183,13 @@ function hl(text) {
   if (!filter.q) return safe;
   const q = esc(filter.q).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return safe.replace(new RegExp(q, 'gi'), (m) => `<mark>${m}</mark>`);
+}
+
+// the form holds one entry at a time, so don't swap it for another halfway through a save
+function stillSaving() {
+  if ($('[data-save]', root).getAttribute('aria-busy') !== 'true') return false;
+  toast('Still saving your entry. Try again in a moment.');
+  return true;
 }
 
 function resetForm() {
@@ -150,11 +202,34 @@ function resetForm() {
   form.querySelector('[data-cancel]').hidden = true;
   form.querySelector('.err').textContent = '';
   form.querySelectorAll('input[name=mood]').forEach((i) => (i.checked = false));
+  fillDraft(form);
+}
+
+function keepDraft(form) {
+  if (editingId) return;
+  const d = {
+    title: $('#rTitle', form).value,
+    date: $('#rDate', form).value,
+    content: $('#rBody', form).value,
+    mood: form.querySelector('input[name=mood]:checked')?.value ?? null,
+    tags: $('#rTags', form).value,
+    user: state.user?.id,
+  };
+  draft = d.title || d.content || d.tags || d.mood ? d : null;
+}
+
+function fillDraft(form) {
+  if (!draft || draft.user !== state.user?.id) return;
+  $('#rTitle', form).value = draft.title;
+  if (draft.date) $('#rDate', form).value = draft.date;
+  $('#rBody', form).value = draft.content;
+  $('#rTags', form).value = draft.tags;
+  form.querySelectorAll('input[name=mood]').forEach((i) => (i.checked = i.value === draft.mood));
 }
 
 function startEdit(id) {
   const r = state.overview.reflections.find((x) => x.id === id);
-  if (!r) return;
+  if (!r || stillSaving()) return;
   editingId = id;
   const form = $('form', root);
   $('#rTitle', form).value = r.title;
@@ -165,7 +240,7 @@ function startEdit(id) {
   form.querySelector('[data-form-title]').textContent = 'Edit entry';
   form.querySelector('[data-save]').textContent = 'Save changes';
   form.querySelector('[data-cancel]').hidden = false;
-  form.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  form.scrollIntoView({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'nearest' });
   $('#rTitle', form).focus();
 }
 
@@ -183,10 +258,20 @@ async function save(e) {
   if (!data.date) return ((err.textContent = 'Pick a date.'), $('#rDate', form).focus());
   if (data.date > state.overview.today) return ((err.textContent = "Journal entries are for days that have already happened."), $('#rDate', form).focus());
   if (!data.content) return ((err.textContent = 'Write a few words about how it went.'), $('#rBody', form).focus());
+  const free = busy(form.querySelector('[data-save]'), 'Saving…');
+  if (!free) return;
   const wasEditing = editingId;
   const ov = await attempt(() => (wasEditing ? api.updateReflection(wasEditing, data) : api.createReflection(data)), { errorEl: err });
+  free();
   if (!ov) return;
-  resetForm();
+  if (!wasEditing) {
+    draft = null;
+    // show the new entry even if a search was hiding it
+    Object.assign(filter, { q: '', month: '', tag: '' });
+    if (root && $('#jq', root)) $('#jq', root).value = '';
+  }
+  // only clear what was saved: not a page opened since, or another entry picked for editing
+  if (form.isConnected && editingId === wasEditing) resetForm();
   setState({ overview: ov });
   toast(wasEditing ? 'Entry updated' : 'Entry saved to your journal', 'ok');
 }
@@ -194,11 +279,13 @@ async function save(e) {
 async function remove(id) {
   const r = state.overview.reflections.find((x) => x.id === id);
   if (!r) return;
-  if (editingId === id) resetForm();
-  const before = state.overview;
+  if (editingId === id) {
+    if (stillSaving()) return;
+    resetForm();
+  }
   deferDelete({
     message: 'Entry deleted',
-    hide: () => setState({ overview: { ...before, reflections: before.reflections.filter((x) => x.id !== id) } }),
+    hide: (ov) => ({ ...ov, reflections: ov.reflections.filter((x) => x.id !== id) }),
     commit: async () => setState({ overview: await api.deleteReflection(id) }),
     restore: async () => setState({ overview: await api.overview() }),
   });

@@ -1,13 +1,15 @@
 import { api } from '../api.js';
 import { animalSvg } from '../companion/animals.js';
 import { grow } from '../lib/motion.js';
+import { glideSeg } from '../lib/seg.js';
 import { $, esc } from '../lib/util.js';
 import { metres, state } from '../state.js';
-import { attempt, confirmDialog, toast } from '../ui/feedback.js';
+import { attempt, busy, confirmDialog, toast, working } from '../ui/feedback.js';
 
 let root;
 let crew = null;
 let board = 'week'; // 'week' | 'depth'
+const asking = new Set(); // cheers and changes on their way, so a second click doesn't send them twice
 let seen = null; // the overview the leaderboard was last loaded with
 const CHEERS = { wave: ['👋', 'Wave'], anchor: ['⚓', 'Hold steady'], star: ['⭐', 'Nice work'], fire: ['🔥', "You're on fire"] };
 
@@ -28,7 +30,7 @@ export const crewView = {
               <button type="button" data-board="depth">All time</button>
             </div>
           </div>
-          <div data-board-rows data-stagger><div class="empty">Loading your crew…</div></div>
+          <div class="lb-box" data-board-rows data-stagger><div class="empty">Loading your crew…</div></div>
         </section>
         <aside class="grid gap-12">
           <section data-cheers hidden></section>
@@ -36,10 +38,10 @@ export const crewView = {
             <div class="eyebrow">Your crew code</div>
             <div class="mt-3 flex items-center gap-4">
               <span class="crew-code" data-code>····-····</span>
-              <button class="btn btn-sm" data-copy>Copy</button>
+              <button class="btn btn-sm" data-copy disabled>Copy</button>
             </div>
             <p class="mt-3 mb-0 text-[14px] text-muted">Share it with friends so they can add you. Your crew sees your depth and goal count, never your habits.</p>
-            <button class="linkish mt-4" style="color:var(--faint)" data-new-code>Get a new code</button>
+            <button class="linkish mt-4" style="color:var(--faint)" data-new-code disabled>Get a new code</button>
           </section>
           <section class="hair pt-10">
             <div class="eyebrow">Add a crewmate</div>
@@ -54,6 +56,8 @@ export const crewView = {
       </div>`;
 
     root.addEventListener('click', async (e) => {
+      const retry = e.target.closest('[data-retry]');
+      if (retry) return busy(retry, 'Trying again…') && load();
       const b = e.target.closest('[data-board]');
       if (b) {
         if (board === b.dataset.board) return;
@@ -68,6 +72,7 @@ export const crewView = {
       if (rm) return remove(Number(rm.dataset.remove));
     });
     $('[data-add]', root).addEventListener('submit', add);
+    markBoard();
     load();
   },
 
@@ -83,16 +88,24 @@ async function load() {
   try {
     crew = await api.crew();
   } catch (err) {
-    toast(err.message, 'danger');
+    if (!first) return toast(err.message, 'danger');
+    const box = root && $('[data-board-rows]', root);
+    if (box) box.innerHTML = `<div class="empty"><h3>Your crew didn't load</h3><p>${esc(err.message)}</p><button type="button" class="btn btn-primary" data-retry>Try again</button></div>`;
     return;
   }
   draw({ animate: first });
 }
 
+function markBoard() {
+  root.querySelectorAll('[data-board]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.board === board)));
+  glideSeg($('.seg', root));
+}
+
 function draw({ animate = false } = {}) {
   if (!root || !crew) return;
-  root.querySelectorAll('[data-board]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.board === board)));
+  markBoard();
   $('[data-code]', root).textContent = crew.code;
+  root.querySelectorAll('[data-copy], [data-new-code]').forEach((b) => (b.disabled = false));
   const rows = [...crew.members].sort((a, b) => b[board] - a[board] || b.depth - a.depth || a.username.localeCompare(b.username));
   const max = Math.max(1, ...rows.map((r) => r[board]));
   const solo = rows.length === 1;
@@ -153,11 +166,17 @@ async function newCode() {
     danger: false,
   });
   if (!ok) return;
-  const res = await attempt(() => api.newCrewCode());
-  if (res) {
-    crew = res;
+  if (asking.has('code')) return;
+  asking.add('code');
+  const note = working('Getting a new code…');
+  try {
+    crew = await api.newCrewCode();
     draw();
-    toast('New crew code ready', 'ok');
+    note.done('New crew code ready');
+  } catch (err) {
+    note.fail(err.message);
+  } finally {
+    asking.delete('code');
   }
 }
 
@@ -167,7 +186,10 @@ async function add(e) {
   const err = $('[data-add] + .err', root);
   const code = input.value.trim();
   if (!code) return ((err.textContent = "Enter your friend's crew code."), input.focus());
+  const free = busy($('[data-add] button', root), 'Adding…');
+  if (!free) return;
   const res = await attempt(() => api.addCrewmate(code), { errorEl: err });
+  free();
   if (!res) return input.focus();
   crew = res;
   input.value = '';
@@ -184,18 +206,32 @@ async function remove(id) {
     confirm: 'Remove',
   });
   if (!ok) return;
-  const res = await attempt(() => api.removeCrewmate(id));
-  if (res) {
-    crew = res;
+  if (asking.has(`remove ${id}`)) return;
+  asking.add(`remove ${id}`);
+  const note = working(`Removing ${who.username}…`);
+  try {
+    crew = await api.removeCrewmate(id);
     draw();
+    note.done(`Removed ${who.username} from your crew`);
+  } catch (err) {
+    note.fail(err.message);
+  } finally {
+    asking.delete(`remove ${id}`);
   }
 }
 
 async function sendCheer(id, kind) {
   const who = crew.members.find((m) => m.id === id);
-  const res = await attempt(() => api.cheer(id, kind));
-  if (!res) return;
-  crew = res;
-  draw();
-  toast(`Sent ${CHEERS[kind][0]} to ${who?.username ?? 'your crewmate'}`, 'ok');
+  if (asking.has(`cheer ${id}`)) return;
+  asking.add(`cheer ${id}`);
+  const note = working(`Sending ${CHEERS[kind][0]}…`);
+  try {
+    crew = await api.cheer(id, kind);
+    draw();
+    note.done(`Sent ${CHEERS[kind][0]} to ${who?.username ?? 'your crewmate'}`);
+  } catch (err) {
+    note.fail(err.message);
+  } finally {
+    asking.delete(`cheer ${id}`);
+  }
 }

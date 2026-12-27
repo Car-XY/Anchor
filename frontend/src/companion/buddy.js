@@ -359,13 +359,15 @@ export function mountBuddy() {
     reposition();
   }
 
+  let reacting = 0;
   function react(kind) {
     if (!visible) return;
     const cls = kind === 'spin' ? 'spin' : 'hop';
     el.classList.remove('hop', 'spin');
     void el.offsetWidth;
     el.classList.add(cls);
-    setTimeout(() => el.classList.remove(cls), 1100);
+    clearTimeout(reacting);
+    reacting = setTimeout(() => el.classList.remove(cls), 1100);
   }
 
   // click the companion to talk to it. a tip waiting behind the dot (phones) comes along

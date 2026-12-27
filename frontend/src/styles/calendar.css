@@ -27,13 +27,15 @@
 .cal-cell:hover { transform: translateY(-2px); box-shadow: var(--ring), 0 12px 26px -18px rgb(0 0 0 / .45); }
 .cal-cell:active { transform: scale(.97); }
 .cal-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.cal-cell.out { opacity: .38; }
+.cal-cell.out { background: transparent; }
+.cal-cell.out .n { color: var(--faint); font-weight: 500; }
+.cal-cell.out .dots { opacity: .45; }
 .cal-cell.future { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
 .cal-cell.future:hover { box-shadow: inset 0 0 0 1px var(--line-2), 0 12px 26px -18px rgb(0 0 0 / .35); }
 
 .cal-cell .n { font-size: 14px; font-weight: 600; letter-spacing: -.01em; line-height: 22px; min-width: 22px; height: 22px; text-align: center; border-radius: 999px; color: var(--text); }
 .cal-cell.future .n { color: var(--muted); font-weight: 500; }
-.cal-cell.today .n { background: var(--accent); color: var(--on-accent); padding: 0 6px; }
+.cal-cell.today .n { background: var(--accent-ink); color: var(--on-accent); padding: 0 6px; }
 .cal-cell.today { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 70%, transparent); }
 .cal-cell.sel { box-shadow: inset 0 0 0 2px var(--text), 0 14px 30px -18px rgb(0 0 0 / .5); }
 .cal-cell.full::after {
@@ -41,7 +43,7 @@
   background: radial-gradient(120% 80% at 100% 0%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 60%);
 }
 
-.cal-cell .rate { position: absolute; top: 11px; right: 10px; font-family: var(--font-mono); font-size: 10.5px; color: var(--faint); }
+.cal-cell .rate { position: absolute; top: 11px; right: 10px; font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); }
 .cal-cell .ref { position: absolute; bottom: 12px; right: 11px; width: 8px; height: 8px; border-radius: 2px; transform: rotate(45deg); background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
 .cal-cell .flag { position: absolute; top: 9px; right: 8px; color: var(--accent-ink); }
 
@@ -93,6 +95,7 @@
 .cal-group ul { grid-template-columns: minmax(0, 1fr); }
 .cal-goal span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cal-habit .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-habit .amt { display: flex; margin: 4px 0 2px; }
 .cal-habit em { font-style: normal; font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .05em; text-transform: uppercase; color: var(--accent-ink); }
 .cal-habit .tick {
   flex: none; width: 22px; height: 22px; border-radius: 99px; display: grid; place-items: center; padding: 0; cursor: pointer;
@@ -123,3 +126,7 @@
 /* the Today button: readable in both themes, and only a little faded while you're already on today */
 .cal-bar [data-today] { background: var(--field); box-shadow: var(--ring); color: var(--text); }
 .cal-bar [data-today]:disabled { opacity: .6; cursor: default; }
+
+/* beside the day panel the cells can get too narrow for the date and the percentage */
+.cal-grid { container-type: inline-size; }
+@container (max-width: 600px) { .cal-cell .rate { display: none; } }

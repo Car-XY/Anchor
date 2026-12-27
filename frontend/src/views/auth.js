@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import { $, prefersReducedMotion, timeOfDay } from '../lib/util.js';
 import { anchorSvg } from '../anchors/anchors.js';
 import { createScene } from '../scene/scene.js';
+import { busy } from '../ui/feedback.js';
 import { openTour } from '../ui/help.js';
 
 // a pretend goal for the welcome scene: anchor hanging at the bow, calm water
@@ -14,7 +15,7 @@ export function renderAuth(root, { onSignedIn }) {
   let mode = 'login';
   root.innerHTML = `
     <div class="grid w-full max-w-[1080px] items-center gap-x-16 gap-y-10 min-[900px]:grid-cols-[minmax(0,1.15fr)_minmax(320px,400px)]">
-      <div class="scene-wrap" style="height:clamp(300px, 62vh, 620px)"><svg class="scene" aria-hidden="true" data-scene></svg></div>
+      <div class="scene-wrap" style="height:var(--auth-scene)"><svg class="scene" aria-hidden="true" data-scene></svg></div>
       <form novalidate>
         <div class="brand mb-8">Anchor</div>
         <h1 class="page-title" data-title></h1>
@@ -56,7 +57,9 @@ export function renderAuth(root, { onSignedIn }) {
   }
 
   form.querySelector('[data-about]').addEventListener('click', () => openTour());
-  form.querySelector('[data-switch]').addEventListener('click', () => setMode(mode === 'login' ? 'register' : 'login'));
+  form.querySelector('[data-switch]').addEventListener('click', () => {
+    if (form.querySelector('[data-submit]').getAttribute('aria-busy') !== 'true') setMode(mode === 'login' ? 'register' : 'login');
+  });
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const u = $('#u', form).value.trim();
@@ -74,8 +77,9 @@ export function renderAuth(root, { onSignedIn }) {
       err.innerHTML = problems.map(([, m]) => `<span class="block">${m}</span>`).join('');
       return $(`#${problems[0][0]}`, form).focus();
     }
-    const submit = form.querySelector('[data-submit]');
-    submit.disabled = true;
+    const free = busy(form.querySelector('[data-submit]'), mode === 'register' ? 'Creating your account…' : 'Logging in…');
+    if (!free) return;
+    err.textContent = '';
     try {
       const res = mode === 'register' ? await api.register(u, p, p2) : await api.login(u, p);
       $('#p', form).value = '';
@@ -86,7 +90,7 @@ export function renderAuth(root, { onSignedIn }) {
       err.textContent = ex.message;
       if (ex.field) $(`#${{ username: 'u', password: 'p', confirmation: 'p2' }[ex.field]}`, form)?.focus();
     } finally {
-      submit.disabled = false;
+      free();
     }
   });
 

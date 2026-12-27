@@ -25,9 +25,13 @@ export const daysBetween = (a, b) => Math.round((parse(b) - parse(a)) / 864e5);
 export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 export const weekday = (s) => (parse(s).getDay() + 6) % 7;
 export const inRange = (h, d) => d >= h.start && (!h.end || d <= h.end);
+// days a goal was paused (or already finished), as [first day, day it resumed or null]
+export const isPaused = (h, d) => (h.pauses ?? []).some(([from, until]) => d >= from && (!until || d < until));
 // flexible habits (n times a week) can't be worked out here, so only days they were held count
 export const isDue = (h, d) =>
-  inRange(h, d) && (h.active ?? true) && (h.per_week ? h.done.includes(d) : !h.days || h.days.includes(weekday(d)));
+  inRange(h, d) && !isPaused(h, d) && ((h.active ?? true) || !!h.pauses?.length) && (h.per_week ? h.done.includes(d) : !h.days || h.days.includes(weekday(d)));
+/** how much of a habit was held on a day, 0 to 1: 10 of 20 pages is half (the backend's partial()) */
+export const heldOn = (h, d) => (h.done.includes(d) ? 1 : h.target ? Math.min(1, (h.amounts?.[d] ?? 0) / h.target) : 0);
 export function scheduleText(days, perWeek) {
   if (perWeek) return `${perWeek}× a week`;
   if (!days || days.length === 7) return 'Every day';
@@ -36,7 +40,14 @@ export function scheduleText(days, perWeek) {
   if (key === '5,6') return 'Weekends';
   return days.map((d) => WEEKDAYS[d]).join(' · ');
 }
-export const fmt = (s, opts = { day: 'numeric', month: 'short' }) => parse(s).toLocaleDateString(undefined, opts);
+// making a date formatter is slow, and Progress and Calendar need thousands of dates, so each kind is kept
+const formats = new Map();
+export function fmtDate(date, opts) {
+  const key = JSON.stringify(opts);
+  if (!formats.has(key)) formats.set(key, new Intl.DateTimeFormat(undefined, opts));
+  return formats.get(key).format(date);
+}
+export const fmt = (s, opts = { day: 'numeric', month: 'short' }) => fmtDate(parse(s), opts);
 
 export function timeOfDay(hour = new Date().getHours()) {
   if (hour >= 5 && hour < 8) return 'dawn';

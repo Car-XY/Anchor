@@ -2,7 +2,7 @@ import { api } from '../api.js';
 import { animalSvg } from '../companion/animals.js';
 import { $, esc, renderMarkdown } from '../lib/util.js';
 import { SEA, seaState, setState, state } from '../state.js';
-import { confirmDialog, toast } from '../ui/feedback.js';
+import { confirmDialog, toast, working } from '../ui/feedback.js';
 
 const PROMPTS = [
   'Debrief my day',
@@ -113,7 +113,7 @@ function draw({ typing = false } = {}) {
   let html = messages.map(bubble).join('');
   if (!messages.length) {
     html = state.companion.configured
-      ? `<div class="msg assistant"><p>Hi, I'm ${esc(c.name)}. I can see your goals, habits, streaks and journal. Tell me how today went, or pick one of the prompts below.</p></div>`
+      ? `<div class="msg assistant"><p>Hi, I'm ${esc(c.name)}. I can see your goals, habits, streaks and journal. Tell me how today went, or pick one of the prompts below.</p><p class="text-[13px] text-faint">My answers come from an AI model through OpenRouter. It's sent your goals, habits, latest journal entries and this chat.</p></div>`
       : `<div class="empty max-w-[56ch]">
            <p class="text-xl font-extrabold tracking-[-0.02em] text-ink">${esc(c.name)} isn't connected yet</p>
            <p>Chat isn't switched on for this Anchor yet. Until it is, ${esc(c.name)} still shares tips from your goals and habits while swimming around.</p>
@@ -151,6 +151,7 @@ async function send(raw) {
     sending = false;
     draw();
     input.focus();
+    if (err.textContent) err.scrollIntoView({ block: 'nearest' });
   }
 }
 
@@ -161,11 +162,13 @@ async function clear() {
     confirm: 'Clear chat',
   });
   if (!ok) return;
+  const note = working('Clearing the chat…');
   try {
     await api.clearMessages();
     messages = [];
     draw();
+    note.done('Chat cleared');
   } catch (ex) {
-    toast(ex.message, 'danger');
+    note.fail(ex.message);
   }
 }

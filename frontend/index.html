@@ -29,13 +29,13 @@
     </div>
 
     <!-- login / register -->
-    <section id="auth" class="relative z-10 grid min-h-dvh place-items-center p-6" hidden></section>
+    <section id="auth" role="main" aria-label="Log in or register" class="relative z-10 grid min-h-dvh place-items-center p-6" hidden></section>
 
     <!-- app -->
     <div id="app" class="relative z-10 grid min-h-dvh grid-cols-1 min-[821px]:grid-cols-[228px_minmax(0,1fr)]" hidden>
       <nav class="rail fixed inset-x-0 bottom-0 z-30 flex border-t border-line px-1.5 pt-1.5 pb-[calc(6px+env(safe-area-inset-bottom))] min-[821px]:sticky min-[821px]:top-0 min-[821px]:h-dvh min-[821px]:flex-col min-[821px]:border-t-0 min-[821px]:border-r min-[821px]:px-4 min-[821px]:py-6" aria-label="Main">
         <div class="brand hidden px-2 pb-7 min-[821px]:flex" id="brand"></div>
-        <div class="nav flex flex-1 justify-around gap-1 min-[821px]:grid min-[821px]:flex-none" id="nav"></div>
+        <div class="nav flex flex-1 justify-around gap-1 min-[821px]:justify-stretch min-[821px]:grid min-[821px]:flex-none" id="nav"></div>
         <div class="mt-auto hidden px-2 text-[12.5px] text-faint min-[821px]:block" id="railFoot"></div>
       </nav>
 
@@ -64,6 +64,6 @@
     <dialog class="dlg" id="habitDlg" aria-labelledby="habitDlgTitle"></dialog>
     <dialog class="dlg wide" id="goalDlg" aria-labelledby="goalDlgTitle"></dialog>
 
-    <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+    <div class="toasts" id="toasts" popover="manual" role="status" aria-live="polite"></div>
   </body>
 </html>

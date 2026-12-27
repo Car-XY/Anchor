@@ -1,11 +1,13 @@
 import { api } from '../api.js';
 import { anchorSvg, orbit } from '../anchors/anchors.js';
-import { grow } from '../lib/motion.js';
-import { $, esc, fmt, greeting, inRange, pct, plural, prefersReducedMotion, scheduleText, timeOfDay } from '../lib/util.js';
-import { FLOURISHES, flourishFor, nextTier, pathFor, tierFor, zoneFor } from '../lib/progression.js';
+import { grow, keepBar, keepRings } from '../lib/motion.js';
+import { $, esc, fmt, greeting, heldOn, inRange, pct, plural, prefersReducedMotion, scheduleText, timeOfDay } from '../lib/util.js';
+import { FLOURISHES, MASTERY, classAt, flourishFor, miles, milesOf, nextTier, pathFor, tierFor, wearOf, zoneFor } from '../lib/progression.js';
 import { WORLD, createScene, ringYFor, shipSvg } from '../scene/scene.js';
-import { currentGoal, goalHabits, liveGoals, metres, seaState, setState, state } from '../state.js';
-import { toast } from '../ui/feedback.js';
+import { currentGoal, dayMoved, goalHabits, liveGoals, metres, seaState, setState, state } from '../state.js';
+import { isTicking, saveTick, tickAttrs, toast, undo } from '../ui/feedback.js';
+import { announceVoyage, milesGained, voyagePanel, weekText, weeksText } from '../ui/voyage.js';
+import { endOffer, entryCount, logIcon, offerLogbook, offeredFor, openLogbook } from '../ui/logbook.js';
 import { openGoalDialog, openHabitDialog } from './goals.js';
 
 const CHECK = '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -15,21 +17,25 @@ let root;
 let scene = null;
 let introPlayed = false;
 let animateNext = false; // set right before an update that came from ticking a habit
+let dropGoal; // whose anchor it is
+let owed; // a goal finished while its drop was cut short by leaving, so its moment is still to come
+let justHeld = { id: 0, at: 0 }; // the habit just ticked, so only its tick pops
+const POP = 450; // ms, check-pop in main.css
 let dropping = false; // the anchor is on its way to the floor, so don't say "anchored" yet
 const wasSet = new Map(); // goal id -> all_done at the last update
 const zoneWas = new Map(); // goal id -> zone index at the last update, for the zone celebration
 const tierWas = new Map(); // goal id -> boat tier at the last update, for the upgrade moment
 
-// dev preview: /?depth=4500&streak=12#today shows the current goal as if it were that deep,
-// to check every boat tier and the sea life at each depth without logging hundreds of habits
+// dev preview: /?depth=4500&miles=6000&streak=12#today shows the current goal as if it were that
+// deep and had sailed that far (miles follows depth when left out), to check every boat tier and
+// the sea life at each depth without logging hundreds of habits
 const PREVIEW = (() => {
   const q = new URLSearchParams(location.search);
   if (!import.meta.env.DEV || !q.has('depth')) return null; // dev server only, never in the built app
-  return { depth: Math.max(0, Number(q.get('depth')) || 0), streak: q.has('streak') ? Math.max(0, Number(q.get('streak')) || 0) : null, style: q.get('style') };
+  return { depth: Math.max(0, Number(q.get('depth')) || 0), miles: Math.max(0, Number(q.get('miles') ?? q.get('depth')) || 0), streak: q.has('streak') ? Math.max(0, Number(q.get('streak')) || 0) : null, style: q.get('style') };
 })();
 const shown = (goal) =>
-  goal && PREVIEW ? { ...goal, depth: PREVIEW.depth, zone: zoneFor(PREVIEW.depth), streak: PREVIEW.streak ?? goal.streak, style: PREVIEW.style ?? goal.style } : goal;
-const busy = new Set();
+  goal && PREVIEW ? { ...goal, depth: PREVIEW.depth, voyage: { ...goal.voyage, miles: PREVIEW.miles }, zone: zoneFor(PREVIEW.depth), streak: PREVIEW.streak ?? goal.streak, style: PREVIEW.style ?? goal.style } : goal;
 const pctOf = (y) => `${((y / WORLD.height) * 100).toFixed(2)}%`;
 
 export const today = {
@@ -46,7 +52,7 @@ export const today = {
   mount(el) {
     root = el;
     root.innerHTML = `
-      <div class="orbits mb-8" role="tablist" aria-label="Goals" data-tabs></div>
+      <div class="orbits mb-8" data-tabs></div>
       <div class="today-grid">
         <div class="scene-wrap" data-wrap tabindex="0" role="region" aria-label="Anchor view. Scroll, drag or use the arrow keys to look up and down.">
           <svg class="scene" role="img" data-scene></svg>
@@ -67,7 +73,10 @@ export const today = {
     scene = createScene($('[data-scene]', root), {
       reducedMotion: prefersReducedMotion(),
       onEvent(type) {
-        if (type === 'landed') celebrateGoal(currentGoal());
+        if (type === 'landed') {
+          owed = null;
+          celebrateGoal(currentGoal());
+        }
         if (type === 'anchored') {
           dropping = false;
           const g = currentGoal();
@@ -76,6 +85,12 @@ export const today = {
         }
       },
       onView: renderView,
+      topInset: () => {
+        const pills = $('.hud-top', root);
+        const box = $('[data-wrap]', root).getBoundingClientRect();
+        const { top, bottom } = pills.getBoundingClientRect();
+        return top - box.top > box.height / 2 ? 24 : bottom - box.top + 8; // on phones they're at the bottom
+      },
     });
     scene.setSky(timeOfDay());
     scene.setSea(seaState());
@@ -106,10 +121,16 @@ export const today = {
     const animate = animateNext;
     animateNext = false;
     if (goal) {
-      if (!animate || !goal.all_done || prefersReducedMotion()) dropping = false;
-      else if (!wasSet.get(goal.id)) dropping = true;
+      if (!goal.all_done || prefersReducedMotion() || (!animate && goal.id !== dropGoal)) dropping = false;
+      else if (animate && !wasSet.get(goal.id)) {
+        [dropping, dropGoal] = [true, goal.id];
+        owed = `${goal.id}|${ov.today}`;
+        showScene();
+      }
       wasSet.set(goal.id, goal.all_done);
     }
+    // undone, or another goal picked: the banner is about something you no longer see
+    if (bannerGoal && (goal?.id !== bannerGoal || !goal.all_done)) hideGoalBanner();
 
     if (goal) {
       const before = zoneWas.get(goal.id);
@@ -118,10 +139,15 @@ export const today = {
     ov.goals.forEach((g) => zoneWas.set(g.id, g.zone.index));
     if (goal) {
       const tierBefore = tierWas.get(goal.id);
-      const tierNow = tierFor(goal.depth);
-      if (animate && tierBefore != null && tierNow > tierBefore) celebrateUpgrade(goal, tierNow);
+      const tierNow = tierFor(milesOf(goal));
+      if (tierBefore != null && tierNow > tierBefore) celebrateUpgrade(goal, tierNow);
+      tierWas.set(goal.id, tierNow);
     }
-    ov.goals.forEach((g) => tierWas.set(g.id, tierFor(shown(g).depth)));
+    // a tier earned by another goal (or from Calendar) is kept until you look at that goal's boat
+    ov.goals.forEach((g) => {
+      const t = tierFor(milesOf(shown(g)));
+      if (!tierWas.has(g.id) || t < tierWas.get(g.id)) tierWas.set(g.id, t);
+    });
 
     renderTabs(ov, goal);
     renderPanel(goal);
@@ -131,9 +157,18 @@ export const today = {
     scene.setSea(seaState());
     scene.update(goal, { animate, intro: !introPlayed });
     introPlayed = true;
+    if (goal && !dropping && owed === `${goal.id}|${ov.today}`) {
+      owed = null;
+      if (goal.all_done) {
+        celebrateGoal(goal);
+        setTimeout(() => scene?.cheer(), 900);
+      }
+    }
   },
 
   unmount() {
+    hideGoalBanner();
+    dropping = false;
     scene?.destroy();
     scene = null;
     root = null;
@@ -142,6 +177,13 @@ export const today = {
 
 // the sky follows the clock even while Today stays open
 setInterval(() => scene?.setSky(timeOfDay()), 5 * 60 * 1000);
+
+// on phones the scene is under the habits, so the drop would play off screen
+function showScene() {
+  const wrap = $('[data-wrap]', root);
+  const { top, bottom, height } = wrap.getBoundingClientRect();
+  if (Math.min(bottom, innerHeight) - Math.max(top, 0) < height * 0.7) wrap.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
 
 function renderTabs(ov, goal) {
   const tabs = liveGoals()
@@ -154,7 +196,9 @@ function renderTabs(ov, goal) {
       </button>`;
     })
     .join('');
-  $('[data-tabs]', root).innerHTML = `${tabs}<button class="orbit-btn add" data-new-goal><i aria-hidden="true">+</i><span class="ol"><b>New goal</b><span class="sub">Set an anchor</span></span></button>`;
+  const glide = keepRings($('[data-tabs]', root));
+  $('[data-tabs]', root).innerHTML = `${tabs ? `<div class="contents" role="tablist" aria-label="Goals">${tabs}</div>` : ''}<button class="orbit-btn add" data-new-goal><i aria-hidden="true">+</i><span class="ol"><b>New goal</b><span class="sub">Set an anchor</span></span></button>`;
+  glide();
 }
 
 function renderHud(goal) {
@@ -166,10 +210,9 @@ function renderHud(goal) {
     renderStatus(null);
     return;
   }
-  const gained = goal.done_today * (state.overview.summary.metres_per_hold ?? 10);
   // a little gauge of all five zones, so 10 m and 830 m look different even though both anchors sit on the floor
   const at = Math.min(100, ((goal.zone.index + goal.zone.progress) / 5) * 100);
-  depth.innerHTML = `<span class="num">${metres(goal.depth)}</span><span class="dim">${esc(goal.zone.name)}</span><span class="zbar" title="How far down the ocean this anchor is: ${esc(goal.zone.name)}" aria-hidden="true">${'<b></b>'.repeat(5)}<i style="left:${at.toFixed(1)}%"></i></span>${gained ? `<span class="dim extra">· +${gained} m today</span>` : ''}`;
+  depth.innerHTML = `<span class="num">${metres(goal.depth)}</span><span class="dim">${esc(goal.zone.name)}</span><span class="zbar" title="How far down the ocean this anchor is: ${esc(goal.zone.name)}" aria-hidden="true">${'<b></b>'.repeat(5)}<i style="left:${at.toFixed(1)}%"></i></span>`;
 
   // the rail: surface, a mark for each of today's habits, the floor, then the view + anchor (renderView)
   rail.hidden = false;
@@ -230,17 +273,19 @@ function renderPanel(goal) {
   // due today, flexible habits still short of their week, and anything already held today
   const due = goal.status === 'paused' ? [] : habits.filter((h) => h.open_today || h.done_today || h.due_today);
   const resting = goal.status === 'paused' ? [] : habits.filter((h) => !due.includes(h) && inRange(h, state.overview.today));
-  const gained = goal.done_today * (state.overview.summary.metres_per_hold ?? 10);
+  const gained = Math.round(habits.reduce((n, h) => n + heldOn(h, state.overview.today), 0) * (state.overview.summary.metres_per_hold ?? 10));
   const z = goal.zone;
+  const glide = keepBar($('.bar', panel), goal.id);
   panel.innerHTML = `
-    <div class="eyebrow"><span class="gold">Anchored goal</span> · ${metres(goal.depth)} · ${esc(z.name)}</div>
+    <div class="eyebrow"><span class="gold">Goal</span> · ${metres(goal.depth)} · ${esc(z.name)}</div>
     <h2 class="title-lg mt-3">${esc(goal.title)}</h2>
     ${goal.identity ? `<p class="identity mt-2.5 text-[15.5px]">${esc(goal.identity)}</p>` : ''}
     <div class="mt-8 flex items-baseline justify-between gap-3">
       <span class="eyebrow"><b>${goal.due_today ? `${goal.done_today} of ${goal.due_today}` : 'Nothing'}</b> ${goal.due_today ? 'held today' : 'due today'}</span>
       <span class="eyebrow">${gained ? `+${gained} m` : ''}${goal.streak ? `${gained ? ' · ' : ''}<span data-tip title="Days in a row that every habit under this goal was held">${goal.streak} ${goal.streak === 1 ? 'day' : 'days'} fully held</span>` : ''}</span>
     </div>
-    <div class="bar mt-3" style="--c:${goal.color}"><i style="width:${goal.due_today ? (goal.done_today / goal.due_today) * 100 : 0}%"></i></div>
+    <div class="bar mt-3" data-bar="${goal.id}" style="--c:${goal.color}"><i style="width:${goal.due_today ? (goal.done_today / goal.due_today) * 100 : 0}%"></i></div>
+    ${goal.voyage && habits.length ? `<p class="mt-3 mb-0 text-[13.5px] text-faint" title="A week counts when you hold at least 70% of what was due, Monday to Sunday. Weeks on course earn miles, and miles upgrade your boat. A bad week never resets them"><b data-tip>${weeksText(goal.voyage.weeks)}</b>${weekText(goal) ? ` · ${weekText(goal)}` : ''}</p>` : ''}
     <ul class="habit-rows mt-7" data-stagger>
       ${due.length ? due.map(row).join('') : `<li class="hrow" style="grid-template-columns:1fr"><span class="muted">${goal.status === 'paused' ? 'This goal is paused, so nothing is due and streaks wait for you. Resume it on Goals.' : habits.length ? 'None of these habits are due today.' : 'What does someone like this do every day? Add one small habit.'}</span></li>`}
     </ul>
@@ -250,9 +295,11 @@ function renderPanel(goal) {
       <a class="linkish" href="#goals" style="color:var(--faint)">Edit goals</a>
     </div>
     ${z.next ? `<p class="mt-10 text-[13.5px] text-faint">${metres(z.to_next)} more and this anchor reaches the ${esc(z.next)}.</p>` : ''}`;
+  glide(panel);
 }
 
 function row(h) {
+  const n = h.entries?.[state.overview.today] ?? 0;
   const sub = [
     h.per_week ? `${h.week_done} of ${h.per_week} this week${h.due_today || h.done_today ? '' : ' · optional today'}` : '',
     h.notes ? esc(h.notes) : '',
@@ -261,20 +308,25 @@ function row(h) {
   const amount = h.target
     ? `<label class="amt"><span class="sr-only">${esc(h.title)}: amount today</span><input type="number" inputmode="numeric" min="0" max="100000" value="${h.amount_today ?? ''}" placeholder="0" data-amount="${h.id}"><span>/ ${h.target}${h.unit ? ` ${esc(h.unit)}` : ''}</span></label>`
     : '';
-  return `<li class="hrow${h.done_today ? ' done' : ''}${h.target ? ' qty' : ''}" style="--c:${h.color}">
-    <button class="check" data-toggle="${h.id}" aria-pressed="${h.done_today}" aria-label="${esc(h.title)}: ${h.done_today ? 'held today, select to undo' : 'mark as held today'}"${h.target && !h.done_today && h.amount_today ? ` style="--fill:${Math.round((h.amount_today / h.target) * 100)}%"` : ''}>${CHECK}</button>
+  // the logbook offer redraws the row right after a tick, so the pop picks up where it was
+  const since = justHeld.id === h.id && h.done_today ? Math.round(performance.now() - justHeld.at) : POP;
+  const popping = since < POP;
+  return `<li class="hrow${h.done_today ? ' done' : ''}${popping ? ' just-held' : ''}${h.target ? ' qty' : ''}" style="--c:${h.color}${popping ? `;--since:-${since}ms` : ''}">
+    <button class="check" data-toggle="${h.id}" ${tickAttrs(h.id, state.overview.today)} aria-pressed="${h.done_today}" aria-label="${esc(h.title)}: ${h.done_today ? 'held today, select to undo' : 'mark as held today'}"${h.target && !h.done_today && h.amount_today ? ` style="--fill:${Math.round((h.amount_today / h.target) * 100)}%"` : ''}>${CHECK}</button>
     <div class="min-w-0"><div class="title font-semibold">${esc(h.title)}</div>${sub ? `<div class="truncate text-[13px] text-faint">${sub}</div>` : ''}${amount}</div>
-    <div class="meta" title="${h.streak ? 'Scheduled days in a row you held this habit' : 'Hold it today to start a streak'}"><b>${h.streak}</b>day streak</div>
+    <div class="meta" title="${!h.streak ? 'Hold it today to start a streak' : h.per_week ? 'Times you held this habit without missing a week' : 'Scheduled days in a row you held this habit'}"><b>${h.streak}</b>${h.per_week ? 'in a row' : 'day streak'}</div>
+    ${h.done_today ? `<button type="button" class="icon-btn log-btn" data-log="${h.id}" aria-label="Add to logbook: ${esc(h.title)}${n ? `, ${entryCount(n)} today` : ''}" title="Add to logbook">${logIcon('add', 19)}${n ? `<b>${n}</b>` : ''}</button>` : ''}
+    ${h.done_today && offeredFor(h.id) ? `<div class="log-offer"><span>Want to remember this one?</span><button type="button" class="linkish" data-log="${h.id}">Add to logbook</button><button type="button" class="linkish" style="color:var(--faint)" data-no-offer>Not now</button></div>` : ''}
   </li>`;
 }
 
 function renderStats(ov) {
   const s = ov.summary;
   $('[data-stats]', root).innerHTML = `
-    <div><div class="big-num">${Number(s.depth).toLocaleString()}<small>m</small></div><div class="eyebrow">Total depth</div><em>Across ${plural(ov.goals.length, 'anchor')}</em></div>
-    <div><div class="big-num">${Number(s.week).toLocaleString()}<small>m</small></div><div class="eyebrow">This week</div><em>${s.today_metres ? `+${s.today_metres} m today` : 'Nothing logged yet today'}</em></div>
+    <div><div class="big-num">${Number(s.depth).toLocaleString()}<small>m</small></div><div class="eyebrow">Total depth</div><em>Across ${plural(ov.goals.length, 'anchor')}${ov.goals.length > liveGoals().length ? ', finished ones included' : ''}</em></div>
+    <div><div class="big-num">${Number(s.week).toLocaleString()}<small>m</small></div><div class="eyebrow">Last 7 days</div><em>${s.today_metres ? `+${s.today_metres} m today` : 'Nothing logged yet today'}</em></div>
     <div title="Goals whose habits are all held today, so the anchor is on the sea floor"><div class="big-num">${s.goals_anchored}<small>/ ${s.goals_due}</small></div><div class="eyebrow" data-tip>Anchors set today</div><em>${s.due_today ? `${s.done_today} of ${s.due_today} habits held` : 'Nothing due'}</em></div>
-    <div title="Share of scheduled habits held over the last 7 days. This sets the sea state."><div class="big-num">${pct(s.hold_rate_7)}</div><div class="eyebrow" data-tip>Held this week</div><em>${s.best ? `Best streak: ${esc(s.best.title)}, ${plural(s.best.days, 'day')}` : 'No streak yet'}</em></div>`;
+    <div title="Share of scheduled habits held over the last 7 days. This sets the sea state."><div class="big-num">${pct(s.hold_rate_7)}</div><div class="eyebrow" data-tip>Held, 7 days</div><em>${s.best ? `Best streak: ${esc(s.best.title)}, ${plural(s.best.days, 'day')}` : 'No streak yet'}</em></div>`;
 }
 
 function step(dir) {
@@ -296,101 +348,127 @@ async function onClick(e) {
     const id = Number(pick.dataset.goal);
     if (id === state.goalId) return;
     setState({ goalId: id });
+    $(`[data-tabs] [data-goal="${id}"]`, root)?.focus({ preventScroll: true });
     // the panel for the new goal builds itself: its bar fills and its habits rise in
     return requestAnimationFrame(() => grow($('[data-panel]', root), { numbers: false }));
   }
+  const log = e.target.closest('[data-log]');
+  if (log) return openLogbook(Number(log.dataset.log), state.overview.today);
+  if (e.target.closest('[data-no-offer]')) return endOffer();
   const toggle = e.target.closest('[data-toggle]');
   if (toggle) {
     const id = Number(toggle.dataset.toggle);
     await toggleToday(id);
-    root && $(`[data-toggle="${id}"]`, root)?.focus();
+    // the redraw dropped the focus. put it back, unless you've moved on to something else
+    if (root && document.activeElement === document.body) $(`[data-toggle="${id}"]`, root)?.focus({ preventScroll: true });
   }
 }
 
+// left open past midnight, the page still says yesterday. fetch the new day before logging anything
+async function newDay() {
+  if (!dayMoved()) return false;
+  const was = state.overview.today;
+  const next = await api.overview().catch((err) => {
+    if (err.status) throw err;
+    return { offline: true };
+  });
+  if (next.offline) throw new Error("It's past midnight, and Anchor needs a connection to start the new day.");
+  setState({ overview: next, justLogged: null });
+  return next.today !== was;
+}
+
 export async function toggleToday(id) {
-  if (busy.has(id)) return;
   const ov = state.overview;
   const habit = ov.habits.find((h) => h.id === id);
   if (!habit) return;
-  busy.add(id);
   const on = !habit.done_today;
-  try {
-    const next = await api.setLog(id, ov.today, on);
+  const partial = habit.done_today ? 0 : habit.amount_today ?? 0; // "15 of 20", so Undo can put it back
+  const showing = state.goalId; // you may look at another goal while this saves
+  const key = `${id}|${ov.today}`;
+  const back = !on && habit.amount_today === habit.target ? filled.get(key) : 0;
+  await saveTick(id, ov.today, async () => {
+    if (await newDay()) return toast("It's a new day, so today's habits are fresh. Tick it again to hold it for today.", 'info');
+    const next = back ? await api.setAmount(id, ov.today, back) : await api.setLog(id, ov.today, on);
+    partial ? filled.set(key, partial) : filled.delete(key);
     animateNext = true;
-    setState({ overview: next, justLogged: on ? `${id}|${ov.today}` : null, goalId: habit.goal_id });
+    if (on) justHeld = { id, at: performance.now() };
+    setState({ overview: next, justLogged: on ? `${id}|${ov.today}` : null, goalId: state.goalId === showing ? habit.goal_id : state.goalId });
+    if (next.offline) return toast(`${on ? 'Held' : 'Unticked'} “${habit.title}” on this device. It syncs when the connection is back.`, 'info');
     if (on) dispatchEvent(new CustomEvent('anchor:held', { detail: { habit: id } }));
-    toast(on ? `Held "${habit.title}" · +${state.overview?.summary.metres_per_hold ?? 10} m` : `Unticked "${habit.title}"`, on ? 'ok' : 'info', {
+    const sunk = Math.round((1 - heldOn(habit, ov.today)) * (next.summary.metres_per_hold ?? 10)); // less when part was logged already
+    toast(on ? `Held “${habit.title}” · +${sunk} m${milesGained(ov, next, habit.goal_id)}` : back ? `“${habit.title}” is back to ${back} of ${habit.target}` : `Unticked “${habit.title}”`, on ? 'ok' : 'info', {
       action: {
         label: 'Undo',
-        async run() {
-          try {
-            setState({ overview: await api.setLog(id, ov.today, !on), justLogged: null });
-          } catch (err) {
-            toast(err.message, 'danger');
-          }
-        },
+        run: () => saveTick(id, ov.today, () => undo(async () => setState({ overview: partial ? await api.setAmount(id, ov.today, partial) : await api.setLog(id, ov.today, !on), justLogged: null }))),
       },
     });
-  } catch (err) {
-    toast(err.message, 'danger');
-  } finally {
-    busy.delete(id);
-  }
+    if (on) {
+      announceVoyage(ov, next, habit.goal_id);
+      offerLogbook(id);
+    }
+  });
 }
 
 async function setAmount(id, raw) {
   const ov = state.overview;
   const habit = ov.habits.find((h) => h.id === id);
-  if (!habit || busy.has(id)) return;
+  if (!habit) return;
   const amount = Math.max(0, Math.min(100000, Math.round(Number(raw) || 0)));
   const before = habit.amount_today ?? 0;
   if (amount === before) return;
-  busy.add(id);
-  try {
+  if (isTicking(id, ov.today)) return toast('Still saving your last change. Try again in a moment.');
+  await saveTick(id, ov.today, async () => {
+    if (await newDay()) return;
     const next = await api.setAmount(id, ov.today, amount);
     animateNext = true;
-    setState({ overview: next, goalId: habit.goal_id });
     const now = next.habits.find((h) => h.id === id);
+    if (now?.done_today && !habit.done_today) justHeld = { id, at: performance.now() };
+    setState({ overview: next });
     if (now?.done_today && !habit.done_today) dispatchEvent(new CustomEvent('anchor:held', { detail: { habit: id } }));
     toast(`${habit.title}: ${amount} of ${habit.target}${habit.unit ? ` ${habit.unit}` : ''}`, now?.done_today ? 'ok' : 'info', {
       action: {
         label: 'Undo',
-        async run() {
-          try {
-            setState({ overview: await api.setAmount(id, ov.today, before) });
-          } catch (err) {
-            toast(err.message, 'danger');
-          }
-        },
+        run: () => saveTick(id, ov.today, () => undo(async () => setState({ overview: await api.setAmount(id, ov.today, before) }))),
       },
     });
-  } catch (err) {
-    toast(err.message, 'danger');
-  } finally {
-    busy.delete(id);
-  }
+    if (amount > before) announceVoyage(ov, next, habit.goal_id);
+  });
 }
+
+// a partial amount that ticking filled up to the target, so unticking can put it back
+const filled = new Map();
 
 // every habit under a goal held for today: a banner as the anchor lands (the scene adds the
 // light and the sound plays from main.js). waits for a new-zone banner to finish first
+let bannerGoal = null; // the goal the banner is for, or waiting to be
 function celebrateGoal(goal) {
   if (!goal) return;
   dispatchEvent(new CustomEvent('anchor:goal-done', { detail: { title: goal.title } }));
-  const el = root && $('[data-goal-banner]', root);
-  if (!el) return;
-  const zone = $('[data-zone-banner]', root);
+  if (!root) return;
+  hideGoalBanner();
+  bannerGoal = goal.id;
   const show = () => {
-    const n = goalHabits(goal).length;
-    el.innerHTML = `<span class="eyebrow">Anchor set</span><b>${esc(goal.title)}</b><span>${n === 1 ? 'Your habit is' : `All ${n} habits are`} held for today</span>`;
+    const el = root && $('[data-goal-banner]', root);
+    if (!el) return;
+    const n = goal.due_today;
+    const gained = Math.round(goalHabits(goal).reduce((sum, h) => sum + heldOn(h, state.overview.today), 0) * (state.overview.summary.metres_per_hold ?? 10));
+    const extras = [gained ? `+${gained} m` : '', goal.streak > 1 ? `${goal.streak} days fully held` : ''].filter(Boolean).join(' · ');
+    el.innerHTML = `<span class="eyebrow">Anchor set</span><b>${esc(goal.title)}</b><span>${n === 1 ? 'Your habit is' : n === 2 ? 'Both habits are' : `All ${n} habits are`} held for today</span>${extras ? `<span class="goal-gain">${extras}</span>` : ''}`;
     el.hidden = false;
     el.classList.remove('show');
     void el.offsetWidth;
     el.classList.add('show');
-    clearTimeout(celebrateGoal.t);
-    celebrateGoal.t = setTimeout(() => (el.hidden = true), 3600);
+    celebrateGoal.t = setTimeout(hideGoalBanner, 4200);
   };
-  if (zone && !zone.hidden) setTimeout(show, 4600);
+  const zone = $('[data-zone-banner]', root);
+  if (zone && !zone.hidden) celebrateGoal.t = setTimeout(show, 4600);
   else show();
+}
+function hideGoalBanner() {
+  clearTimeout(celebrateGoal.t);
+  bannerGoal = null;
+  const el = root && $('[data-goal-banner]', root);
+  if (el) el.hidden = true;
 }
 
 // a banner over the scene when an anchor sinks into a new ocean zone
@@ -415,13 +493,13 @@ function renderShipyardPill(goal) {
   if (!pill) return;
   pill.hidden = !goal;
   if (!goal) return;
-  const t = tierFor(goal.depth);
-  const next = nextTier(goal.style, goal.depth);
+  const t = tierFor(milesOf(goal));
+  const next = nextTier(goal.style, milesOf(goal));
   const TIERS = pathFor(goal.style).tiers;
   pill.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17h18l-3 4H6z"/><path d="M12 3v14M12 4l6 10h-6"/></svg>`
-    + `<span>Tier ${t}</span>${next ? `<span class="dim">Next: ${esc(next.name)}, ${metres(next.to_go)} deeper</span>` : `<span class="dim">${esc(TIERS[t].name)}</span>`}`;
+    + `<span>Tier ${t}</span>${next ? `<span class="dim">Next: ${esc(next.name)} in ${miles(next.to_go)}</span>` : `<span class="dim">${esc(TIERS[t].name)}</span>`}`;
   pill.title = 'Open the shipyard: every upgrade this boat can earn';
-  pill.setAttribute('aria-label', `Boat tier ${t}, ${TIERS[t].name}.${next ? ` Next: ${next.name} in ${metres(next.to_go)}.` : ''} Open the shipyard.`);
+  pill.setAttribute('aria-label', `Boat tier ${t}, ${TIERS[t].name}.${next ? ` Next: ${next.name} in ${miles(next.to_go)}.` : ''} Open the shipyard.`);
 }
 
 function shipyardDialog() {
@@ -436,12 +514,68 @@ function shipyardDialog() {
   return dlg;
 }
 
+// ---------- mastery: what the boat wears on top of its tier ----------
+const yardShip = (goal, t, fl) => shipSvg(goal.color, { style: goal.style, tier: t, flourish: fl, water: true, wear: wearOf(goal), uid: 'worn' });
+
+// one tier's picture in the list. the earned ones wear the mastery too
+const yardArt = (goal, i, t, fl) => shipSvg(goal.color, { style: goal.style, tier: i, flourish: i <= t ? fl : null, water: true, close: classAt(i) === 0, wear: i <= t ? wearOf(goal) : {} });
+
+function masteryPanel(goal, t, fl) {
+  if (!goal.mastery) return ''; // an overview saved by an older version
+  const row = ({ key, name, unit, of, levels }) => {
+    const m = goal.mastery[key];
+    const next = m.at.find((n) => m.have < n);
+    const pick = (level, label) => {
+      const locked = level > m.earned;
+      const id = `ms-${key}-${level}`;
+      return `<input type="radio" name="${key}" id="${id}" value="${level}"${m.worn === level ? ' checked' : ''}${locked ? ' disabled' : ''}><label for="${id}">${label}${locked ? `<small>${m.at[level - 1] === next ? `${m.have} of ${plural(next, unit)}` : plural(m.at[level - 1], unit)}</small>` : ''}</label>`;
+    };
+    return `<fieldset class="mastery"><legend>${name}<span>${plural(m.have, unit)} ${of}</span></legend>
+      <div class="mastery-picks">${pick(0, 'None')}${levels.map((l, i) => pick(i + 1, l)).join('')}</div></fieldset>`;
+  };
+  return `<h3>Mastery</h3>
+    <div class="yard-ship" data-worn aria-hidden="true">${yardShip(goal, t, fl)}</div>
+    <p class="mt-3 mb-0 text-[13.5px] text-muted">Your boat puts on each new effect as you earn it. Choose a different one, or none, whenever you like.</p>
+    <div style="--c:${goal.color}">${MASTERY.map(row).join('')}</div>`;
+}
+
+// the boat changes at once and the server catches up. picks go one at a time (ordered in api.js),
+// so once the newest one is settled the picker shows what the server has
+let wearing = 0;
+async function wearIt(id, track, level, dlg) {
+  const mine = ++wearing;
+  const goalNow = () => state.overview?.goals.find((g) => g.id === id);
+  const paint = (goal) => {
+    const box = $('[data-worn]', dlg);
+    if (!goal || !box) return;
+    const g = shown(goal);
+    const [t, fl] = [tierFor(milesOf(g)), flourishFor(g.streak)];
+    box.innerHTML = yardShip(g, t, fl);
+    dlg.querySelectorAll('[data-art]').forEach((art) => Number(art.dataset.art) <= t && (art.innerHTML = yardArt(g, Number(art.dataset.art), t, fl)));
+    for (const { key } of MASTERY) dlg.querySelector(`#ms-${key}-${goal.mastery[key].worn}`).checked = true;
+  };
+  const before = goalNow();
+  const looks = Object.fromEntries(MASTERY.map(({ key }) => [key, { ...before.mastery[key], worn: Number(dlg.querySelector(`input[name=${key}]:checked`)?.value ?? 0) }]));
+  paint({ ...before, mastery: looks });
+  // the best one is saved as "always the best", so the next level goes on by itself
+  const { have, at } = before.mastery[track];
+  const best = level > 0 && level === at.filter((n) => have >= n).length;
+  try {
+    const overview = await api.setMastery(id, { [track]: best ? null : level });
+    setState({ overview });
+  } catch (err) {
+    toast(err.message, 'danger');
+  }
+  if (mine === wearing && dlg.dataset.goal === String(id)) paint(goalNow());
+}
+
 /** every tier this goal's boat can earn: earned ones ticked, the next with its progress, the rest locked */
 export function openShipyard(goal) {
   if (!goal) return;
   const dlg = shipyardDialog();
-  const t = tierFor(goal.depth);
-  const next = nextTier(goal.style, goal.depth);
+  dlg.dataset.goal = goal.id;
+  const t = tierFor(milesOf(goal));
+  const next = nextTier(goal.style, milesOf(goal));
   const fl = flourishFor(goal.streak);
   const path = pathFor(goal.style);
   const TIERS = path.tiers;
@@ -450,11 +584,11 @@ export function openShipyard(goal) {
     const status = kind === 'earned'
       ? `<span class="yard-tick">${TICK} Earned</span>`
       : kind === 'next'
-        ? `<span class="yard-next"><span class="bar" style="--c:${goal.color}"><i style="width:${(next.progress * 100).toFixed(1)}%"></i></span>${metres(next.to_go)} to go</span>`
-        : `<span class="yard-lock">${metres(tier.at)}</span>`;
+        ? `<span class="yard-next"><span class="bar" style="--c:${goal.color}"><i style="width:${(next.progress * 100).toFixed(1)}%"></i></span>${miles(next.to_go)} to go</span>`
+        : `<span class="yard-lock">${miles(tier.at)}</span>`;
     return `<li class="yard-row ${kind}${tier.rehaul ? ' rehaul' : ''}">
-      <div class="yard-art">${shipSvg(goal.color, { style: goal.style, tier: i, flourish: i <= t ? fl : 0 })}</div>
-      <div class="min-w-0"><div class="eyebrow">Tier ${i} · ${tier.at ? metres(tier.at) : 'Start'}${tier.rehaul ? ' · <span class="yard-new">New ship</span>' : ''}</div><b>${esc(tier.name)}</b><p>${esc(tier.desc)}</p></div>
+      <div class="yard-art" data-art="${i}">${yardArt(goal, i, t, fl)}</div>
+      <div class="min-w-0"><div class="eyebrow">Tier ${i} · ${tier.at ? miles(tier.at) : 'Start'}${tier.rehaul ? ' · <span class="yard-new">New ship</span>' : ''}</div><b>${esc(tier.name)}</b><p>${esc(tier.desc)}</p></div>
       ${status}
     </li>`;
   }).join('');
@@ -462,25 +596,22 @@ export function openShipyard(goal) {
     <div class="shipyard">
       <div class="mb-1 flex items-start justify-between gap-4">
         <div><div class="eyebrow mb-2">Shipyard · ${esc(goal.title)} · ${esc(path.name)}</div><h2 id="shipyardTitle">${esc(TIERS[t].name)}</h2>
-          <p class="muted mt-2 mb-0">${esc(path.blurb)} ${next ? `${metres(next.to_go)} deeper and ${next.rehaul ? `this goal sails a whole new ship: the <b>${esc(next.name)}</b>` : `this ship gets <b>${esc(next.name)}</b>`}. Every habit you hold under this goal adds 10 m.` : 'This ship has every upgrade there is. It reached Challenger Deep.'}</p></div>
+          <p class="muted mt-2 mb-0">${esc(path.blurb)} ${next ? `${miles(next.to_go)} more and ${next.rehaul ? `this goal sails a whole new ship: the <b>${esc(next.name)}</b>` : `this ship gets <b>${esc(next.name)}</b>`}. It has sailed <b>${miles(milesOf(goal))}</b>.` : `This ship has every upgrade there is, after ${miles(milesOf(goal))}.`}</p></div>
         <button type="button" class="icon-btn -mt-1 -mr-2" data-close aria-label="Close"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
+      ${voyagePanel(goal)}
+      ${masteryPanel(goal, t, fl)}
+      <h3>Upgrades</h3>
       <ol class="yard-list">${rows}</ol>
-      <h3>Streak pennants</h3>
-      <ul class="yard-flourish">${FLOURISHES.map((f, i) => `<li class="${fl > i ? 'earned' : ''}"><b>${esc(f.name)}</b><span>${esc(f.desc)}</span><em>${fl > i ? `${TICK} Flying` : `${goal.streak} of ${f.at} days`}</em></li>`).join('')}</ul>
+      <h3>Streak chain</h3>
+      <ul class="yard-flourish">${FLOURISHES.map((f, i) => `<li class="${fl > i ? 'earned' : ''}"><b>${esc(f.name)}</b><span>${esc(f.desc)}</span><em>${fl > i ? `${TICK} Earned` : `${goal.streak} of ${f.at} days`}</em></li>`).join('')}</ul>
       <div class="dlg-foot flex justify-end"><button type="button" class="btn btn-primary" data-close>Back to sea</button></div>
     </div>`;
   dlg.querySelectorAll('[data-close]').forEach((b) => (b.onclick = () => dlg.close()));
+  dlg.onchange = (e) => MASTERY.some((m) => m.key === e.target.name) && wearIt(goal.id, e.target.name, Number(e.target.value), dlg);
+  dlg.onclick = (e) => void (e.target === dlg && dlg.close()); // a click on the backdrop. void, because returning false would stop the radios
   if (!dlg.open) dlg.showModal();
-  // open at the top so the title and close button are in view; the intro already says what's next.
-  // only nudge the next tier into view if that keeps the header on screen
-  dlg.scrollTop = 0;
-  const nextRow = dlg.querySelector('.yard-row.next');
-  if (nextRow && nextRow.getBoundingClientRect().bottom > dlg.getBoundingClientRect().bottom - 80) {
-    const head = dlg.querySelector('#shipyardTitle').getBoundingClientRect();
-    const room = nextRow.getBoundingClientRect().bottom - (dlg.getBoundingClientRect().bottom - 80);
-    dlg.scrollTop = Math.min(room, Math.max(0, head.top - dlg.getBoundingClientRect().top - 8));
-  }
+  dlg.scrollTop = 0; // open at the top, the intro and the voyage already say what's next
 }
 
 // the boat just earned a tier: once the anchor has moved and any zone or anchor-set banner has
@@ -495,13 +626,17 @@ function celebrateUpgrade(goal, t) {
       waited += 500;
       return setTimeout(show, 500);
     }
+    // you may have moved to another goal, or undone the tick, while this waited
+    const now = shown(currentGoal());
+    if (now?.id !== goal.id) return void tierWas.set(goal.id, Math.min(t - 1, tierWas.get(goal.id) ?? t));
+    if (tierFor(milesOf(now)) < t) return;
     scene.lookAtShip?.();
     setTimeout(() => scene?.celebrateUpgrade({ rehaul: tier.rehaul }), prefersReducedMotion() ? 0 : 700);
     dispatchEvent(new CustomEvent('anchor:upgrade', { detail: { title: goal.title, tier: tier.name } }));
     const el = $('[data-upgrade-banner]', root);
     if (!el) return;
-    const next = nextTier(goal.style, goal.depth);
-    el.innerHTML = `<span class="eyebrow">${tier.rehaul ? 'New ship' : 'Boat upgrade'} · Tier ${t}</span><b>${esc(tier.name)}</b><span>${esc(tier.desc)}${next ? ` Next: ${esc(next.name)} at ${metres(next.at)}.` : ''}</span>`;
+    const next = nextTier(goal.style, milesOf(goal));
+    el.innerHTML = `<span class="eyebrow">${tier.rehaul ? 'New ship' : 'Boat upgrade'} · Tier ${t}</span><b>${esc(tier.name)}</b><span>${esc(tier.desc)}${next ? ` Next: ${esc(next.name)} at ${miles(next.at)}.` : ''}</span>`;
     el.hidden = false;
     el.classList.remove('show');
     void el.offsetWidth;

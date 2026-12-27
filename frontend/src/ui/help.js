@@ -2,6 +2,7 @@
 // and a "?" legend in the header for later (zones, sea states, the sea-floor pill, the stats)
 import { anchorSvg } from '../anchors/anchors.js';
 import { $, esc, store } from '../lib/util.js';
+import { shipSvg } from '../scene/ships.js';
 import { SEA, state } from '../state.js';
 
 const ZONE_COLOURS = ['#6f9cb0', '#4c7891', '#335a73', '#223f56', '#14273a'];
@@ -17,6 +18,11 @@ const STEPS = [
     art: () => '<svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v14M7 12l5 5 5-5"/><path d="M4 21h16"/></svg>',
     title: 'Every habit you hold drops it 10 m',
     body: 'Habits hang off a goal. Tick one and its anchor sinks 10 m deeper, through the real ocean zones. Hold all of today’s habits and the anchor touches the sea floor for the day.',
+  },
+  {
+    art: () => shipSvg('#5EC8E5', { style: 'classic', tier: 2, uid: 'tour', width: 72 }),
+    title: 'Metres sink the anchor, miles grow the boat',
+    body: 'Every habit you hold also earns miles, and miles upgrade the goal’s boat. Hold at least 70% of what’s due in a Monday to Sunday week and that week is on course, which earns more.',
   },
   {
     art: () => '<svg width="40" height="26" viewBox="0 0 18 12" aria-hidden="true"><path d="M1 7c2-3 4-3 5.3 0S10 10 12 7s3.5-3 5 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
@@ -108,6 +114,18 @@ export function openLegend() {
         <dt>Anchored</dt><dd>That goal’s habits are all held for today.</dd>
         <dt>Days fully held</dt><dd>Days in a row that every habit under a goal was held. One miss resets it, so it can be low while the hold rate is high.</dd>
         <dt>Rest day</dt><dd>A day a habit isn’t scheduled. Rest days never break a streak.</dd>
+      </dl>
+      <h3>Boats and miles</h3>
+      <dl>
+        <dt>Miles</dt><dd>What grows a goal’s boat. Each habit you hold earns 10, for the first three a day under each goal. A week’s miles are yours for good seven days after it ends. Days from before the week you made the goal add metres but no miles.</dd>
+        <dt>Week on course</dt><dd>A Monday to Sunday where you held at least 70% of what was due. They add up over the life of a goal, and a bad week never resets them.</dd>
+        <dt>Voyage</dt><dd>4, 12, 26 and 52 weeks on course each pay a bonus and make every habit worth more, up to double. Tap the boat’s tier on Today for the details.</dd>
+        <dt>Waypoint</dt><dd>A checkpoint you write for a goal, like “Run 5 km without stopping”. Reaching one earns 50 miles, or 100 with a file. One is paid a week, and the rest wait their turn.</dd>
+        <dt>Laurel</dt><dd>For completing a goal after 12 or more weeks on course. It comes with 250 miles, once per goal.</dd>
+        <dt>Mastery</dt><dd>Effects your boat wears on any tier. Weeks on course earn a hull finish, days with a logbook entry earn a wake, and waypoints earn something to fly from the mast. Choose them in the Shipyard.</dd>
+        <dt>Earned anchors</dt><dd>Six anchors come from staying with it, like the Claw after 8 weeks on course in one goal. Once you have one it’s yours for any goal, for good.</dd>
+        <dt>Logbook</dt><dd>Photos, videos, documents and notes you add to a held habit. A file is worth 10 miles and a note 5, for your best three a week under each goal. Find them all in Journal.</dd>
+        <dt>Pause</dt><dd>For illness, trips and breaks. Paused days never count as missed, and you can add up to two weeks after the fact.</dd>
       </dl>
       <h3>Ocean zones</h3>
       <div class="zones">${zones

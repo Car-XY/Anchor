@@ -4,7 +4,7 @@ import '@fontsource/instrument-serif/400-italic.css';
 import '@fontsource-variable/geist-mono';
 import './styles/main.css';
 
-import { api, flushOutbox, pendingTicks } from './api.js';
+import { api, dropPending, flushOutbox, pendingTicks } from './api.js';
 import { anchorSvg } from './anchors/anchors.js';
 import { mountBuddy } from './companion/buddy.js';
 import { applyDaylight } from './lib/daylight.js';
@@ -15,8 +15,8 @@ import { initSound, playGoalComplete, playHeld, setAmbientSea, setSoundSession }
 import { $, $$, pct, prefersReducedMotion, store, timeOfDay } from './lib/util.js';
 import { createOcean } from './ocean/ocean.js';
 import { SEA, dayMoved, goalHabits, metres, noSeaData, seaLabel, seaState, setState, state, subscribe } from './state.js';
-import { clearUndos, flushDeletes, toast, working } from './ui/feedback.js';
-import { maybeTour, openLegend } from './ui/help.js';
+import { busy, clearUndos, flushDeletes, toast, working } from './ui/feedback.js';
+import { firstRun, openLegend } from './ui/help.js';
 import { renderAuth } from './views/auth.js';
 import { crewView } from './views/crew.js';
 import { debrief } from './views/debrief.js';
@@ -229,8 +229,9 @@ addEventListener('keydown', (e) => {
   });
 });
 
+let entering = false; // an account is loading. it shows the page the address asks for once it has
 function route() {
-  if (!state.user) return;
+  if (!state.user || entering) return;
   let key = location.hash.slice(1);
   if (ALIASES[key]) {
     key = ALIASES[key];
@@ -306,10 +307,12 @@ async function matchTimezone() {
 
 // login state
 async function enterApp(user, { welcome, loading = working('Loading your anchors…', { delay: 400 }) } = {}) {
+  entering = true;
   setState({ user });
   setSoundSession(true);
   $('#auth').hidden = true;
   $('#app').hidden = false;
+  $('#demoBar').hidden = !user.demo;
   renderNav();
   try {
     await syncOutbox({ quiet: true });
@@ -326,35 +329,99 @@ async function enterApp(user, { welcome, loading = working('Loading your anchors
   renderRailFoot();
   current?.unmount?.();
   current = null;
+  entering = false;
   route();
   buddy.start();
-  startReminders();
-  maybeTour();
+  if (!user.demo) {
+    startReminders();
+    firstRun();
+  }
 }
 
-function showAuth({ forget = true } = {}) {
-  if (forget) forgetOfflineCopy().catch(() => {});
-  setSoundSession(false);
+// leave nothing of theirs behind: the next account shows the app before its own data has loaded
+function clearOut() {
   buddy.stop();
   stopReminders();
   current?.unmount?.();
   current = null;
   setState({ user: null, overview: null });
-  // leave nothing of theirs behind: the next login shows the app before its own data has loaded
   $('#view').replaceChildren();
   ['#viewEyebrow', '#viewTitle', '#viewSub', '#tools', '#railFoot'].forEach((sel) => $(sel).replaceChildren());
   $$('dialog[open]').forEach((d) => d.close());
   clearUndos();
+}
+
+function showAuth({ forget = true, mode = 'login' } = {}) {
+  if (forget) forgetOfflineCopy().catch(() => {});
+  setSoundSession(false);
+  clearOut();
   $('#app').hidden = true;
   $('#auth').hidden = false;
   applySea({ instant: true });
   renderAuth($('#auth'), {
+    mode,
     onSignedIn: (user, mode) =>
       enterApp(user, { welcome: mode === 'register' ? `Welcome aboard, ${user.username}` : null }),
   });
 }
 
-window.addEventListener('anchor:signed-out', () => state.user && showAuth());
+// from one account to another without the sign-in page: into the demo, and back out of it
+async function changeAccount(user) {
+  await forgetOfflineCopy().catch(() => {});
+  clearOut();
+  history.replaceState(null, '', location.pathname + location.search);
+  if (user) await enterApp(user);
+  else showAuth({ mode: 'register' }); // they looked around before signing up
+}
+
+async function openDemo(btn) {
+  const free = busy(btn, 'Opening the demo…');
+  if (!free) return;
+  try {
+    if (state.user) {
+      await flushDeletes();
+      await flushOutbox();
+    }
+    const { user } = await api.openDemo();
+    await changeAccount(user);
+  } catch (err) {
+    toast(err.message, 'danger');
+  } finally {
+    free();
+  }
+}
+
+async function leaveDemo(btn) {
+  const free = busy(btn, 'Leaving the demo…');
+  if (!free) return;
+  try {
+    await flushDeletes();
+    const { user } = await api.leaveDemo();
+    dropPending();
+    await changeAccount(user);
+  } catch (err) {
+    toast(err.message, 'danger');
+  } finally {
+    free();
+  }
+}
+document.addEventListener('click', (e) => {
+  const open = e.target.closest('[data-open-demo]');
+  if (open) openDemo(open);
+  const leave = e.target.closest('[data-leave-demo]');
+  if (leave) leaveDemo(leave);
+});
+
+window.addEventListener('anchor:signed-out', async () => {
+  if (!state.user) return;
+  if (!state.user.demo) return showAuth();
+  // demos are cleared after a day. the server knows whose account to go back to
+  dropPending();
+  clearOut();
+  const { user } = await api.session().catch(() => ({ user: null }));
+  await changeAccount(user);
+  toast('That demo has ended', 'info');
+});
 // detail.failed: puts the Log out button back when we're still logged in
 window.addEventListener('anchor:logout', async ({ detail }) => {
   await flushDeletes();

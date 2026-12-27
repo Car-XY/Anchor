@@ -60,7 +60,7 @@ export function createMiniChat({ onOpen = () => {}, onClose = () => {} } = {}) {
   function draw({ typing = false } = {}) {
     el.setAttribute('aria-label', `Chat with ${who()}`);
     el.querySelector('[data-name]').textContent = who();
-    el.querySelector('[data-status]').textContent = configured() ? 'Your companion' : 'Chat not set up';
+    el.querySelector('[data-status]').textContent = configured() ? 'Your companion' : state.user?.demo ? 'Chat is off in the demo' : 'Chat not set up';
     const shown = messages.slice(-SHOW_LAST);
     let html = '';
     if (!shown.length && configured()) {
@@ -69,13 +69,15 @@ export function createMiniChat({ onOpen = () => {}, onClose = () => {} } = {}) {
     html += shown.map(bubble).join('');
     if (tip) html += bubble({ role: 'assistant', content: tip, tip: true });
     if (!configured()) {
-      html += `<div class="mc-note">Hi, I'm ${esc(who())}. Chatting with me isn't switched on for this Anchor yet, but I'll keep sharing tips from your goals and habits while I swim around.</div>`;
+      html += state.user?.demo
+        ? '<div class="mc-note">I can only chat in your own account. Here I still share tips while I swim around.</div>'
+        : `<div class="mc-note">Hi, I'm ${esc(who())}. Chatting with me isn't switched on for this Anchor yet, but I'll keep sharing tips from your goals and habits while I swim around.</div>`;
     }
     if (typing) html += '<div class="msg assistant typing" aria-label="Typing"><span></span><span></span><span></span></div>';
     el.querySelector('[data-msgs]').innerHTML = html;
     el.querySelector('[data-prompts]').hidden = !configured() || messages.length > 0 || !!tip || sending;
     input.disabled = !configured();
-    input.placeholder = configured() ? `Message ${who()}` : 'Not connected yet';
+    input.placeholder = configured() ? `Message ${who()}` : state.user?.demo ? 'Off in the demo' : 'Not connected yet';
     sendBtn.disabled = !configured() || sending;
     el.querySelectorAll('.prompt-chip').forEach((b) => (b.disabled = sending));
     const sc = el.querySelector('[data-scroll]');

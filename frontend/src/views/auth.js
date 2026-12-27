@@ -11,8 +11,7 @@ const DEMO = { id: -1, title: '', style: 'classic', color: '#D4B26A', due_today:
 // a neutral footer for a public release: what Anchor is, and where the code lives
 const LINKS = [['Source on GitHub', 'https://github.com/Car-XY']];
 
-export function renderAuth(root, { onSignedIn }) {
-  let mode = 'login';
+export function renderAuth(root, { onSignedIn, mode = 'login' }) {
   root.innerHTML = `
     <div class="grid w-full max-w-[1080px] items-center gap-x-16 gap-y-10 min-[900px]:grid-cols-[minmax(0,1.15fr)_minmax(320px,400px)]">
       <div class="scene-wrap" style="height:var(--auth-scene)"><svg class="scene" aria-hidden="true" data-scene></svg></div>
@@ -26,6 +25,10 @@ export function renderAuth(root, { onSignedIn }) {
         <p class="err" role="alert"></p>
         <button class="btn btn-primary w-full py-3" type="submit" data-submit></button>
         <p class="mt-6 mb-0 text-sm text-muted"><span data-switch-text></span> <button type="button" class="linkish ml-1" data-switch></button></p>
+        <div class="mt-8 border-t border-line pt-6">
+          <button type="button" class="btn w-full py-3" data-open-demo>Look around a demo first</button>
+          <p class="mt-3 mb-0 text-[13.5px] text-faint">See what Anchor looks like after four months. No account needed.</p>
+        </div>
         <p class="mt-12 flex flex-wrap gap-5 eyebrow">
           <button type="button" class="eyebrow hover:text-ink" style="background:none;border:0;padding:0;cursor:pointer" data-about>How Anchor works</button>
           ${LINKS.map(([label, href]) => `<a class="hover:text-ink" href="${href}" target="_blank" rel="noopener">${label}</a>`).join('')}
@@ -94,6 +97,6 @@ export function renderAuth(root, { onSignedIn }) {
     }
   });
 
-  setMode('login');
+  setMode(mode);
   $('#u', form).focus();
 }

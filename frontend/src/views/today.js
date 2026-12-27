@@ -266,7 +266,8 @@ function renderPanel(goal) {
       <div class="eyebrow gold">Start here</div>
       <h2 class="title-lg mt-3">Who do you want to become?</h2>
       <p class="muted mt-4 max-w-[44ch]">Goals are the anchors you hold onto. Each one gets its own anchor and a few small habits, and every habit you hold drops it ten metres deeper.</p>
-      <button class="btn btn-primary mt-7" data-new-goal>Set your first anchor</button>`;
+      <button class="btn btn-primary mt-7" data-new-goal>Set your first anchor</button>
+      <p class="mt-6 mb-0 text-sm text-faint">Not sure what this turns into? <button type="button" class="linkish" data-open-demo>Look around a demo</button></p>`;
     return;
   }
   const habits = goalHabits(goal).sort((a, b) => goal.habit_ids.indexOf(a.id) - goal.habit_ids.indexOf(b.id));

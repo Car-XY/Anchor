@@ -81,7 +81,7 @@ export const debrief = {
     const configured = state.companion.configured;
     $('[data-status]', root).textContent = configured
       ? `Your companion. Sea state: ${SEA[seaState()].name.toLowerCase()}.`
-      : 'Not connected yet';
+      : state.user.demo ? 'You can chat in your own account, not in the demo' : 'Not connected yet';
     $('#say', root).disabled = !configured;
     $('form [type=submit]', root).disabled = !configured || sending;
     $$chips().forEach((b) => (b.disabled = !configured || sending));

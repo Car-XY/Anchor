@@ -20,6 +20,7 @@ export const settings = {
     root = el;
     const c = state.user.companion;
     const lb = state.overview?.logbook;
+    const { demo } = state.user; // no password, and nothing to keep
     root.innerHTML = `
       <div class="max-w-[1000px]">
         <section class="set-sec">
@@ -124,8 +125,9 @@ export const settings = {
           </dl>
           <div class="mt-4 flex flex-wrap gap-2">
             <button class="btn" data-sync-tz>Use this device's timezone</button>
-            <button class="btn" data-logout>Log out</button>
+            ${demo ? '<button class="btn" data-leave-demo>Leave the demo</button>' : '<button class="btn" data-logout>Log out</button>'}
           </div>
+          ${demo ? '' : `
           <details class="mt-8 border-t border-line pt-6">
             <summary class="cursor-pointer font-semibold">Change password</summary>
             <form class="mt-4 max-w-[420px]" data-pw novalidate>
@@ -152,7 +154,7 @@ export const settings = {
               <p class="err" role="alert"></p>
               <button class="btn btn-danger" type="submit">Delete my account</button>
             </form>
-          </details>
+          </details>`}
           </div>
         </section>
       </div>`;
@@ -242,7 +244,7 @@ export const settings = {
         toast(`Timezone set to ${res.user.timezone}`, 'ok');
       }
     });
-    $('[data-pw]', root).addEventListener('submit', async (e) => {
+    $('[data-pw]', root)?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const f = e.currentTarget;
       const err = $('.err', f);
@@ -262,7 +264,7 @@ export const settings = {
         toast('Password changed', 'ok');
       }
     });
-    $('[data-del-account]', root).addEventListener('submit', async (e) => {
+    $('[data-del-account]', root)?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const f = e.currentTarget;
       const err = $('.err', f);
@@ -283,7 +285,7 @@ export const settings = {
         toast('Your account was deleted', 'ok');
       }
     });
-    $('[data-logout]', root).addEventListener('click', (e) => {
+    $('[data-logout]', root)?.addEventListener('click', (e) => {
       const free = busy(e.currentTarget, 'Logging out…');
       if (free) window.dispatchEvent(new CustomEvent('anchor:logout', { detail: { failed: free } }));
     });

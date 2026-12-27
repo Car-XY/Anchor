@@ -1,4 +1,4 @@
-// explains the ocean words: a three-step tour the first time someone signs in,
+// explains the ocean words: a choice to see the demo and a short tour the first time someone signs in,
 // and a "?" legend in the header for later (zones, sea states, the sea-floor pill, the stats)
 import { anchorSvg } from '../anchors/anchors.js';
 import { $, esc, store } from '../lib/util.js';
@@ -45,21 +45,63 @@ function dialog() {
 
 const tourKey = () => `anchor.toured.${state.user?.id ?? 'x'}`;
 
-/** the first-run tour. shows once per account on this device */
-// onDone runs once the tour closes (or straight away when there's no tour), so a welcome toast
-// isn't hidden behind the tour's backdrop
-export function maybeTour(onDone) {
-  if (!state.user || store.get(tourKey(), false)) return void onDone?.();
+/** the first time someone signs in: look around a demo or start fresh, then the tour. once per
+    account on this device */
+export function firstRun() {
+  const seen = store.get(tourKey(), false);
+  if (!state.user || seen === true) return;
   // someone who already has goals has met the app before (e.g. on another device)
   if ((state.overview?.goals.length ?? 0) > 0 && (state.overview?.summary.days_aboard ?? 0) > 3) {
     store.set(tourKey(), true);
-    return void onDone?.();
+    return;
   }
-  openTour(onDone);
+  if (seen === 'demo' || state.overview?.goals.length) openTour(); // back from the demo: straight to the tour
+  else openWelcome();
 }
 
-export function openTour(onDone) {
+// main.js opens the demo for any [data-open-demo] button
+function openWelcome() {
   const dlg = dialog();
+  const card = (art, eyebrow, title, text, button) => `
+    <section class="start-card">
+      <div class="start-art" aria-hidden="true">${art}</div>
+      <div class="eyebrow">${eyebrow}</div>
+      <h3>${title}</h3>
+      <p>${text}</p>
+      ${button}
+    </section>`;
+  dlg.classList.add('wide');
+  dlg.innerHTML = `
+    <h2 id="helpTitle" class="mb-2">Welcome aboard, ${esc(state.user.username)}</h2>
+    <p class="mb-6 text-muted">See where this can go, or set your first anchor now.</p>
+    <div class="start-cards">
+      ${card(shipSvg('#CF8B70', { style: 'classic', tier: 6, uid: 'start-demo', width: 280 }), 'Four months in', 'Look around a demo',
+        'Open an account that’s been used for months, with goals, streaks, a journal and a crew. Yours stays empty and waits for you.',
+        '<button type="button" class="btn btn-primary" data-open-demo>Open the demo</button>')}
+      ${card(shipSvg('#7FA8B8', { style: 'classic', tier: 0, uid: 'start-fresh', width: 210 }), 'Day one', 'Start fresh',
+        'Take a one-minute tour of how Anchor works, then pick who you want to become.',
+        '<button type="button" class="btn" data-fresh>Start fresh</button>')}
+    </div>`;
+  // still open when the demo loads, which closes it. it comes back if the demo couldn't be opened and they reload
+  dlg.querySelector('[data-open-demo]').addEventListener('click', () => {
+    dlg.onclose = null;
+    store.set(tourKey(), 'demo');
+  });
+  dlg.querySelector('[data-fresh]').onclick = () => {
+    dlg.onclose = null;
+    openTour();
+  };
+  dlg.onclose = () => {
+    store.set(tourKey(), true);
+    dlg.onclose = null;
+  };
+  if (!dlg.open) dlg.showModal();
+  dlg.querySelector('[data-open-demo]').focus();
+}
+
+export function openTour() {
+  const dlg = dialog();
+  dlg.classList.remove('wide');
   let i = 0;
   const draw = () => {
     const s = STEPS[i];
@@ -88,7 +130,6 @@ export function openTour(onDone) {
   dlg.onclose = () => {
     store.set(tourKey(), true);
     dlg.onclose = null;
-    onDone?.();
   };
   draw();
   if (!dlg.open) dlg.showModal();
@@ -98,6 +139,7 @@ export function openTour(onDone) {
 /** the "?" legend */
 export function openLegend() {
   const dlg = dialog();
+  dlg.classList.remove('wide');
   const zones = state.overview?.zones ?? [];
   dlg.onclose = null;
   dlg.innerHTML = `

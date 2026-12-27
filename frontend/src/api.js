@@ -96,6 +96,13 @@ export const api = {
     signIn('/auth/register', { username, password, confirmation, timezone: tz() }),
   logout: () => inOrder(() => signIn('/auth/logout', {})), // after any ticks still saving, or they'd fail
 
+  // a sample account to look around in. both answer with whoever is signed in afterwards
+  openDemo: () => inOrder(() => signIn('/demo', { timezone: tz() })),
+  leaveDemo: () => inOrder(async () => {
+    await request('GET', '/session');
+    return request('DELETE', '/demo');
+  }),
+
   overview: () => ordered('GET', '/overview'),
   createGoal: (goal) => ordered('POST', '/goals', goal),
   updateGoal: (id, goal) => ordered('PATCH', `/goals/${id}`, goal),
@@ -264,6 +271,8 @@ export function withPending(ov) {
 }
 
 export const pendingTicks = () => mine().length;
+/** a demo's offline ticks go when it does */
+export const dropPending = () => writeBox(readBox().filter((x) => !isMine(x)));
 
 let flushing = false;
 // sends what's waiting and returns how many the server took. show: gets the overview after each one,

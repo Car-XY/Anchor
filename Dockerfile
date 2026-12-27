@@ -17,4 +17,5 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY backend ./backend
 COPY --from=frontend /app/frontend/dist ./frontend/dist
 # shell form so railway's $PORT gets filled in
-CMD gunicorn --chdir backend --bind 0.0.0.0:${PORT:-8000} wsgi:app
+# threads so one slow request (an AI tip) does not hold up every other click
+CMD gunicorn --threads 8 --chdir backend --bind 0.0.0.0:${PORT:-8000} wsgi:app

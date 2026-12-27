@@ -14,3 +14,7 @@ backend/instance/
 *.db
 *.db-wal
 *.db-shm
+
+# Claude skill files
+CLAUDE.md
+.claude/

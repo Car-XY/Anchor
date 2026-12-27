@@ -62,7 +62,8 @@ def _turn(kind: str, user_id: int, per_hour: int):
 
 
 def _configured() -> bool:
-    return bool(current_app.config["OPENROUTER_API_KEY"])
+    # not in a demo: anyone can open one, and every answer costs money
+    return bool(current_app.config["OPENROUTER_API_KEY"]) and not current_user().demo
 
 
 def _ask(user: User, messages: list[dict], ov: dict | None = None, **kwargs) -> str:
@@ -141,6 +142,8 @@ def send_message():
     data = body()
     content = text(data, "content", "message", max_len=4000)
     tip = text(data, "tip", "tip", required=False, max_len=400)
+    if user.demo:
+        raise ApiError("Your companion can't chat in the demo. It can in your own account.", 403)
     if not _configured():
         raise ApiError(
             "The companion isn't connected yet. Add OPENROUTER_API_KEY to your .env file and restart Anchor.", 503

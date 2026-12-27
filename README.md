@@ -10,6 +10,8 @@ Each goal also has a **voyage**. Holding habits earns miles, a week with 70% of 
 
 Behind everything is a live WebGL ocean. The deeper your anchors have gone in total, the further the view sinks: the horizon climbs, the water darkens towards the abyss and marine snow starts drifting past. The **sea state follows your last 7 days**: 75% or more of due habits held is a calm harbour, 45–75% is open water, under 45% is a storm with rain and big swells. The sky follows your clock (dawn, daylight, dusk, night). On Today you can scroll or drag inside the ship view to look down the chain; the rail on its right shows the whole water column. Your **companion** (a seal, fish, shark, turtle or octopus) follows your cursor around the app, shares tips from your data every few minutes, and celebrates when an anchor drops. Click it to chat in a small window on any page (it swims over and sits on top of the window), or hit Reply on a tip to answer it. The same conversation continues in the full **Debrief** tab. Its mood follows the sea.
 
+New here? **Look around a demo** on the sign-in page (or right after registering) opens a sample account that's four months in. Every visitor gets their own copy, kept apart from real accounts and deleted when they leave or after a day. `flask --app wsgi seed-demo` puts the same data in a login of its own (`demo` / `demo1234`) for development.
+
 ## Project layout
 
 ```
@@ -28,7 +30,7 @@ backend/
       storage.py          logbook files, in a bucket or in backend/instance/uploads
       metrics.py          streaks, hold rates, depth + ocean zones, sea state, overview payload (pure Python)
       companion.py        companion persona, data context, local tips, OpenRouter client
-      demo.py             sample data for `flask seed-demo`
+      demo.py             the sample account: four months of goals, habits and journal
     cli.py                `import-legacy` and `seed-demo` commands
   tests/                  pytest: services and the full API on in-memory SQLite
 frontend/

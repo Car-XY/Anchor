@@ -355,4 +355,4 @@ def build_overview(user: User) -> dict:
     _add_then_now(user, by_id)
     from .api.entries import logbook_summary  # the api imports this file
 
-    return {**overview(habits, load_reflections(user.id), today, goals), "anchors": _anchors(user, goals, today), "logbook": logbook_summary(user.id)}
+    return {**overview(habits, load_reflections(user.id), today, goals), "anchors": _anchors(user, goals, today), "logbook": logbook_summary(user)}

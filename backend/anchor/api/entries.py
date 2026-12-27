@@ -19,7 +19,8 @@ from ..auth import ApiError, current_user, login_required
 from ..extensions import db
 from ..models import DoomedFile, Entry, Habit, User, utcnow
 from ..repository import settle, user_today
-from ..services.storage import INCOMING, JPEG, LocalStore, StoreError, disposition, make_store, sniff
+from ..services.demo import FILES
+from ..services.storage import INCOMING, JPEG, SHARED, LocalStore, StoreError, disposition, make_store, sniff
 from . import body, bp, clean, overview_response, parse_date, text
 
 log = logging.getLogger(__name__)
@@ -70,7 +71,7 @@ def drop_doomed() -> None:
 
 def file_keys(where) -> list[str]:
     rows = db.session.execute(select(Entry.key, Entry.thumb, Entry.status).where(where, Entry.key.is_not(None))).all()
-    return [k for row in rows for k in _keys(*row)]
+    return [k for row in rows if not row.key.startswith(SHARED) for k in _keys(*row)]
 
 
 def _keys(key: str, thumb: bool, status: str) -> list[str]:
@@ -186,6 +187,8 @@ def add_note():
 def start_entry():
     """{"habit_id", "day", "kind", "name", "size", "mime", "text"} -> where to send the file"""
     files = files_store()
+    if current_user().demo:
+        raise ApiError("Files can't be added in the demo. You can still write a note.", 403)
     data = body()
     kind = data.get("kind")
     if kind not in MAX_SIZE:
@@ -325,9 +328,11 @@ def delete_entry(entry_id: int):
 @login_required
 def entry_thumb(entry_id: int):
     entry = _own(entry_id)
-    files = files_store()
     if not entry.thumb:
         raise ApiError("No picture for this entry.", 404)
+    if entry.key.startswith(SHARED):
+        return send_file(FILES / entry.name, mimetype=JPEG)
+    files = files_store()
     if not isinstance(files, LocalStore):
         res = redirect(files.link(entry.key + ".thumb", JPEG, "", False))
         res.headers["Cache-Control"] = "private, max-age=600"  # shorter than the link lasts
@@ -345,11 +350,14 @@ def entry_file(entry_id: int):
     entry = _own(entry_id)
     if not entry.key:
         raise ApiError("There's no file on this entry.", 404)
-    files = files_store()
     download = entry.kind == "file" or bool(request.args.get("download"))
-    if not isinstance(files, LocalStore):
-        return redirect(files.link(entry.key, entry.mime, entry.name, download))
-    path = files.path(entry.key)
+    if entry.key.startswith(SHARED):
+        path = FILES / entry.name
+    else:
+        files = files_store()
+        if not isinstance(files, LocalStore):
+            return redirect(files.link(entry.key, entry.mime, entry.name, download))
+        path = files.path(entry.key)
     if not path.is_file():
         raise ApiError("That file is missing.", 404)
     res = send_file(path, mimetype=entry.mime, conditional=True)  # conditional: videos need byte ranges to seek
@@ -369,6 +377,7 @@ def used_space(user_id: int) -> int:
     return db.session.scalar(select(func.coalesce(func.sum(Entry.size), 0)).where(Entry.user_id == user_id))
 
 
-def logbook_summary(user_id: int) -> dict:
+def logbook_summary(user: User) -> dict:
+    user_id = user.id
     count = db.session.scalar(select(func.count(Entry.id)).where(Entry.user_id == user_id, Entry.status == "saved"))
-    return {"files": store() is not None, "count": count, "used": used_space(user_id), "limit": SPACE}
+    return {"files": store() is not None and not user.demo, "count": count, "used": used_space(user_id), "limit": SPACE}

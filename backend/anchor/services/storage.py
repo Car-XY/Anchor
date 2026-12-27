@@ -13,6 +13,7 @@ from urllib.parse import quote
 
 LINK_SECONDS = 15 * 60
 INCOMING = "incoming/"  # where uploads land until they've been checked
+SHARED = "demo/"  # the demo's own files. they ship with the app, so they're never in a store or deleted
 
 
 class StoreError(Exception):

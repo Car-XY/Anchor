@@ -95,7 +95,7 @@ def leaderboard(user: User) -> list[dict]:
         deep = deepest[u.id] * METRES_PER_HOLD
         rows.append({
             "id": u.id,
-            "username": u.username,
+            "username": u.name,
             "you": u.id == user.id,
             "animal": u.companion_animal,
             "depth": total[u.id] * METRES_PER_HOLD,
@@ -114,14 +114,14 @@ def received(user: User) -> list[dict]:
     """cheers from your crew in the last 3 days, newest first"""
     since = user_today(user) - timedelta(days=2)
     rows = db.session.execute(
-        select(User.username, Cheer.kind, Cheer.day)
+        select(User, Cheer.kind, Cheer.day)
         .join(User, User.id == Cheer.from_id)
         # only from people still in your crew: removing someone takes their cheers with them
         .where(Cheer.to_id == user.id, Cheer.day >= since, Cheer.from_id.in_(_friend_ids(user.id)))
         .order_by(Cheer.created_at.desc())
         .limit(20)
     ).all()
-    return [{"from": name, "kind": kind, "day": day.isoformat()} for name, kind, day in rows]
+    return [{"from": who.name, "kind": kind, "day": day.isoformat()} for who, kind, day in rows]
 
 
 def crew_response(user: User, status: int = 200, **extra):
@@ -164,11 +164,13 @@ def get_crew():
 @login_required
 def add_crewmate():
     user = current_user()
+    if user.demo:  # or Robin would turn up on a real person's leaderboard
+        raise ApiError("This is a demo crew. Add your friends from your own account.", field="code")
     raw = text(body(), "code", "crew code", max_len=20)
     code = "".join(ch for ch in raw.upper() if ch.isalnum())
     if code == user.crew_code:
         raise ApiError("That's your own code. Share it with a friend so they can add you.", field="code")
-    friend = db.session.scalar(select(User).where(User.crew_code == code)) if len(code) == CODE_LEN else None
+    friend = db.session.scalar(select(User).where(User.crew_code == code, ~User.demo)) if len(code) == CODE_LEN else None
     if friend is None:
         raise ApiError("No one has that crew code. Check it and try again.", 404, field="code")
     existing = _friend_ids(user.id)

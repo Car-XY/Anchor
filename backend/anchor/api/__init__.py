@@ -92,4 +92,4 @@ def overview_response(status: int = 200, **extra):
 
 
 # importing these registers their routes on bp
-from . import account, companion, crew, entries, goals, habits, reflections, waypoints  # noqa: E402,F401
+from . import account, companion, crew, demo, entries, goals, habits, reflections, waypoints  # noqa: E402,F401

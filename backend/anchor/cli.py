@@ -3,9 +3,8 @@
 #   flask --app wsgi seed-demo --username demo --password demo1234
 from __future__ import annotations
 
-import secrets
 import sqlite3
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 import click
@@ -14,9 +13,9 @@ from sqlalchemy import func, select
 from werkzeug.security import generate_password_hash
 
 from .extensions import db
-from .models import CrewLink, Goal, Habit, HabitLog, Reflection, User
+from .models import Habit, HabitLog, Reflection, User
 from .schema import adopt_orphan_habits
-from .services.demo import CREW, crew_logs, demo_goals, demo_habits, demo_reflections
+from .services.demo import CREW
 
 
 def register_cli(app: Flask) -> None:
@@ -105,49 +104,14 @@ def register_cli(app: Flask) -> None:
     @click.option("--timezone", "tz", default="America/Toronto", show_default=True)
     @click.option("--rough", is_flag=True, help="Give the last week a rough patch to see the storm.")
     def seed_demo(username: str, password: str, tz: str, rough: bool):
-        """Make a demo account with ~6 weeks of fake goals, habits, reflections and a small crew"""
+        """Make a login with the same sample data as the in-app demo: Robin, four months in"""
+        from .api.demo import fill
+
         if db.session.scalar(select(User).where(func.lower(User.username) == username.lower())):
             raise click.ClickException(f"User {username!r} already exists.")
         user = User(username=username, password_hash=generate_password_hash(password), timezone=tz)
         db.session.add(user)
         db.session.flush()
-        from .repository import user_today
-
-        today = user_today(user)
-        goals = {}
-        for i, g in enumerate(demo_goals()):
-            goal = Goal(user_id=user.id, title=g["title"], identity=g["identity"], style=g["style"],
-                        colour=g["color"], position=i)
-            db.session.add(goal)
-            db.session.flush()
-            goals[g["key"]] = goal
-        for h in demo_habits(today, rate_scale=0.35 if rough else 1.0):
-            habit = Habit(
-                user_id=user.id, goal_id=goals[h["goal"]].id, title=h["title"], description=h["notes"],
-                start_date=h["start"], end_date=h["end"], colour=h["color"],
-            )
-            habit.logs = [HabitLog(completed_on=d) for d in sorted(h["done"])]
-            db.session.add(habit)
-        for r in demo_reflections(today):
-            db.session.add(Reflection(user_id=user.id, title=r["title"], entry_date=r["date"], content=r["content"]))
-
-        # a few crewmates so the leaderboard has someone on it. they get random
-        # passwords, so nobody can log in as them
-        for n, (name, animal, rate, days) in enumerate(CREW):
-            mate = db.session.scalar(select(User).where(func.lower(User.username) == name))
-            if mate is None:
-                mate = User(username=name, password_hash=generate_password_hash(secrets.token_urlsafe(24)),
-                            timezone=tz, companion_animal=animal)
-                db.session.add(mate)
-                db.session.flush()
-                goal = Goal(user_id=mate.id, title="Steady habits", style="classic", colour="#5EC8E5")
-                db.session.add(goal)
-                db.session.flush()
-                for k in range(2):
-                    habit = Habit(user_id=mate.id, goal_id=goal.id, title=f"Habit {k + 1}", description="",
-                                  start_date=today - timedelta(days=days), end_date=None, colour="#5EC8E5")
-                    habit.logs = [HabitLog(completed_on=d) for d in crew_logs(today, rate, days, seed=n * 10 + k)]
-                    db.session.add(habit)
-            db.session.add_all([CrewLink(user_id=user.id, friend_id=mate.id), CrewLink(user_id=mate.id, friend_id=user.id)])
+        fill(user, 0.2 if rough else 1.0)
         db.session.commit()
         click.echo(f"Created {username!r} with password {password!r} and a crew of {len(CREW)}.")

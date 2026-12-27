@@ -101,18 +101,35 @@ def _credentials() -> tuple[str, str, dict]:
     return username, password, data
 
 
-def _start_session(user: User):
+def start_session(user: User, home: User | None = None):
+    """home: whose account to go back to after looking around a demo (api/demo.py)"""
     session.clear()
     session.permanent = True
     session["user_id"] = user.id
     session["mark"] = password_mark(user)
+    if home:
+        session["home"] = [home.id, password_mark(home)]
     g.user = user
+
+
+def home_user() -> User | None:
+    uid, mark = session.get("home") or (None, None)
+    user = db.session.get(User, uid) if uid else None
+    return user if user and mark == password_mark(user) else None
 
 
 @bp.get("/session")
 def get_session():
     """current user + a csrf token for the frontend to send back on POST/PATCH/DELETE"""
+    from .api.demo import discard, expired  # the api imports this file
+
     user = current_user()
+    if user and expired(user):
+        discard(user)
+        user = None
+    if user is None and (home := home_user()):  # the demo they were in is gone
+        start_session(home)
+        user = home
     if user:
         session.modified = True  # opening the app restarts the 30 days (see config.py)
     return jsonify(user=user.to_dict() if user else None, csrf=generate_csrf())
@@ -144,7 +161,7 @@ def register():
     except IntegrityError:
         db.session.rollback()
         raise ApiError("That username is taken.", 409, field="username")
-    _start_session(user)
+    start_session(user)
     return jsonify(user=user.to_dict(), csrf=generate_csrf()), 201
 
 
@@ -158,11 +175,15 @@ def login():
     if tz and tz != user.timezone:
         user.timezone = tz
         db.session.commit()
-    _start_session(user)
+    start_session(user)
     return jsonify(user=user.to_dict(), csrf=generate_csrf())
 
 
 @bp.post("/auth/logout")
 def logout():
+    from .api.demo import discard
+
+    if (user := current_user()) and user.demo:
+        discard(user)
     session.clear()
     return jsonify(ok=True, csrf=generate_csrf())

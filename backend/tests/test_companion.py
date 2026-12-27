@@ -4,22 +4,25 @@ from datetime import date, datetime
 import pytest
 
 from anchor.services import companion as c
-from anchor.services.demo import demo_habits, demo_reflections
-from anchor.services.demo import demo_goals
+from anchor.services.demo import GOALS, JOURNAL, day_of, logs
 from anchor.services.metrics import GoalData, HabitData, ReflectionData, overview
 
 TODAY = date(2026, 11, 24)
 
 
-def demo_overview(scale=1.0):
-    goals = [GoalData(id=i + 1, title=g["title"], identity=g["identity"], style=g["style"], color=g["color"])
-             for i, g in enumerate(demo_goals())]
-    gid = {g["key"]: i + 1 for i, g in enumerate(demo_goals())}
-    habits = [HabitData(id=i + 1, title=h["title"], notes=h["notes"], start=h["start"], end=h["end"],
-                        color=h["color"], done=h["done"], goal_id=gid[h["goal"]])
-              for i, h in enumerate(demo_habits(TODAY, rate_scale=scale))]
-    refs = [ReflectionData(id=i + 1, title=r["title"], day=r["date"], content=r["content"])
-            for i, r in enumerate(demo_reflections(TODAY))]
+def demo_overview(last_week=1.0):
+    goals, habits = [], []
+    for g in GOALS:
+        goals.append(GoalData(id=len(goals) + 1, title=g.title, identity=g.identity, style=g.style, color=g.colour, status=g.status))
+        for h in g.habits:
+            days = logs(g, h, TODAY, last_week)
+            habits.append(HabitData(
+                id=len(habits) + 1, title=h.title, notes=h.notes, start=day_of(TODAY, h.from_week, 0), end=None, color=g.colour,
+                done={d for d, n in days.items() if n is None or n >= h.target}, goal_id=len(goals), days=h.days,
+                per_week=h.per_week, target=h.target, unit=h.unit, active=g.status == "active",
+            ))
+    refs = [ReflectionData(id=i + 1, title=title, day=day_of(TODAY, week, weekday), content=content)
+            for i, (week, weekday, _, _, title, content) in enumerate(JOURNAL)]
     return overview(habits, refs, TODAY, goals)
 
 
@@ -27,12 +30,12 @@ def test_context_mentions_real_data():
     ov = demo_overview()
     text = c.build_context(ov, datetime(2026, 11, 24, 21, 5), "America/Toronto")
     assert "Read 20 pages" in text
-    assert "Steadier than I expected" in text
+    assert "Four months" in text
     assert "Sea state:" in text
     assert "Become a runner (\"I am someone who moves every day\")" in text
     assert "[goal: Read more books]" in text
     # 14 day marks per habit line
-    line = next(l for l in text.splitlines() if l.startswith("- Morning run"))
+    line = next(l for l in text.splitlines() if l.startswith("- Stretch for 10 minutes"))
     assert len(line.rsplit(" ", 1)[1]) == 14
 
 

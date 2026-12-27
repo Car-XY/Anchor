@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .extensions import db
@@ -47,6 +47,8 @@ class User(db.Model):
     nudge_text: Mapped[str | None] = mapped_column(Text)
     # shared with friends so they can add you to their crew (leaderboard)
     crew_code: Mapped[str | None] = mapped_column(String(12), unique=True, index=True)
+    # a sample account someone is looking around in, or one of its crewmates (api/demo.py)
+    demo: Mapped[bool] = mapped_column(default=False, server_default=false())
 
     goals: Mapped[list[Goal]] = relationship(
         back_populates="user", cascade="all, delete-orphan", order_by="Goal.position, Goal.id"
@@ -63,10 +65,16 @@ class User(db.Model):
 
     __table_args__ = (CheckConstraint(f"companion_animal IN {ANIMALS!r}", name="animal"),)
 
+    @property
+    def name(self) -> str:
+        """the username to show. a demo's has a tag after a space, to keep it unique"""
+        return self.username.split(" ")[0] if self.demo else self.username
+
     def to_dict(self) -> dict:
         return {
             "id": self.id,
-            "username": self.username,
+            "username": self.name,
+            "demo": self.demo,
             "timezone": self.timezone,
             "companion": {
                 "animal": self.companion_animal,

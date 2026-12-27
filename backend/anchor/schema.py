@@ -54,6 +54,7 @@ _COLUMNS = {
     },
     "users": {
         "crew_code": "ALTER TABLE users ADD COLUMN crew_code VARCHAR(12)",
+        "demo": "ALTER TABLE users ADD COLUMN demo BOOLEAN NOT NULL DEFAULT false",
     },
 }
 # same names create_all would give them (see the naming convention in extensions.py)

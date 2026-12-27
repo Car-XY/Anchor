@@ -32,6 +32,21 @@ _COLUMNS = {
     "goals": {
         "status": "ALTER TABLE goals ADD COLUMN status VARCHAR(12) NOT NULL DEFAULT 'active'",
         "completed_on": "ALTER TABLE goals ADD COLUMN completed_on DATE",
+        "start_miles": "ALTER TABLE goals ADD COLUMN start_miles INTEGER",
+        "target_on": "ALTER TABLE goals ADD COLUMN target_on DATE",
+        "laurel_on": "ALTER TABLE goals ADD COLUMN laurel_on DATE",
+        "then_id": "ALTER TABLE goals ADD COLUMN then_id INTEGER",
+        "now_id": "ALTER TABLE goals ADD COLUMN now_id INTEGER",
+        "finish": "ALTER TABLE goals ADD COLUMN finish INTEGER",
+        "wake": "ALTER TABLE goals ADD COLUMN wake INTEGER",
+        "masthead": "ALTER TABLE goals ADD COLUMN masthead INTEGER",
+    },
+    # only databases that ran an unfinished version of the logbook lack these two
+    "entries": {
+        "waypoint_id": "ALTER TABLE entries ADD COLUMN waypoint_id INTEGER REFERENCES waypoints (id) ON DELETE SET NULL",
+    },
+    "goal_weeks": {
+        "waypoint": "ALTER TABLE goal_weeks ADD COLUMN waypoint INTEGER NOT NULL DEFAULT 0",
     },
     "reflections": {
         "mood": "ALTER TABLE reflections ADD COLUMN mood INTEGER",

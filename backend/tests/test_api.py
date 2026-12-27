@@ -85,8 +85,13 @@ def test_habit_crud_and_logs(client, user):
     tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
     assert client.put(f"/api/habits/{hid}/logs/{tomorrow}", json={"done": True}).status_code == 400
 
-    # moving the start date later should drop the older logs
-    res = client.patch(f"/api/habits/{hid}", json={"title": "Run far", "start": today, "goal_id": gid})
+    # moving the start date later would delete the older logs, so it has to be confirmed first
+    later = {"title": "Run far", "start": today, "goal_id": gid}
+    res = client.patch(f"/api/habits/{hid}", json=later)
+    assert res.status_code == 409 and res.get_json()["field"] == "history"
+    kept = client.get("/api/overview").get_json()["habits"][0]
+    assert kept["done"] and kept["start"] != today
+    res = client.patch(f"/api/habits/{hid}", json={**later, "drop_logs": True})
     assert res.get_json()["habits"][0]["done"] == []
 
     # moving a habit to another goal

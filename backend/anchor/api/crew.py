@@ -12,6 +12,7 @@ from datetime import timedelta
 
 from flask import jsonify
 from sqlalchemy import delete, func, or_, select
+from sqlalchemy.exc import IntegrityError
 
 from ..auth import ApiError, current_user, login_required
 from ..extensions import db
@@ -178,8 +179,12 @@ def add_crewmate():
     for a, b in ((user.id, friend.id), (friend.id, user.id)):
         if not db.session.scalar(select(CrewLink.id).where(CrewLink.user_id == a, CrewLink.friend_id == b)):
             db.session.add(CrewLink(user_id=a, friend_id=b))
-    db.session.commit()
-    return crew_response(user, 201, added=friend.username)
+    added = friend.username
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()  # they added you at the same moment, which links you both ways too
+    return crew_response(user, 201, added=added)
 
 
 @bp.delete("/crew/<int:friend_id>")

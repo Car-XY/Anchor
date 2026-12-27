@@ -8,7 +8,13 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .extensions import db
 
 ANIMALS = ("seal", "fish", "shark", "turtle", "octopus")
-ANCHOR_STYLES = ("classic", "navy", "mushroom", "grapnel", "danforth", "plough")
+ANCHOR_STYLES = ("classic", "navy", "mushroom", "grapnel", "danforth", "plough", "killick",
+                 "claw", "stockless", "northill", "trotman", "northstar")
+# not on offer until they're earned: weeks on course in one goal, or days with a logbook entry over all goals
+LOCKED_ANCHORS = {
+    "killick": ("weeks", 2), "claw": ("weeks", 8), "stockless": ("weeks", 12),
+    "northill": ("days", 40), "trotman": ("weeks", 26), "northstar": ("weeks", 52),
+}
 GOAL_STATUSES = ("active", "paused", "completed", "archived")
 CHEERS = ("wave", "anchor", "star", "fire")
 
@@ -85,6 +91,18 @@ class Goal(db.Model):
     # active, paused (habits rest, nothing is due), completed (on the trophy shelf) or archived (hidden)
     status: Mapped[str] = mapped_column(String(12), default="active", server_default="active")
     completed_on: Mapped[date | None]
+    # miles the goal set sail with. None = made before miles existed, worked out once from its
+    # logs so its boat never drops a tier (see services/voyage.py and repository.settle)
+    start_miles: Mapped[int | None]
+    target_on: Mapped[date | None]  # a finish line to aim for. it earns nothing by itself
+    laurel_on: Mapped[date | None]  # completed after enough weeks on course (services/voyage.py). kept for good
+    # "then and now": two photos from its logbook, by entry id
+    then_id: Mapped[int | None]
+    now_id: Mapped[int | None]
+    # mastery its boat wears: 0 for none, 1 to 3 for a level, None for the best one earned (services/voyage.py)
+    finish: Mapped[int | None]
+    wake: Mapped[int | None]
+    masthead: Mapped[int | None]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     user: Mapped[User] = relationship(back_populates="goals")
@@ -145,6 +163,105 @@ class HabitLog(db.Model):
         UniqueConstraint("habit_id", "completed_on", name="uq_habit_logs_habit_day"),
         Index("ix_habit_logs_habit_day", "habit_id", "completed_on"),
     )
+
+
+class Pause(db.Model):
+    """days a goal was at rest (paused, completed or archived), so they never count as missed"""
+
+    __tablename__ = "pauses"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    goal_id: Mapped[int] = mapped_column(ForeignKey("goals.id", ondelete="CASCADE"), index=True)
+    start: Mapped[date]
+    until: Mapped[date | None]  # the day it resumed (or will). None = until someone resumes it
+
+
+class GoalWeek(db.Model):
+    """one settled week of a goal's voyage. written once and never changed, so deleting or
+    rescheduling a habit can't take miles away"""
+
+    __tablename__ = "goal_weeks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    goal_id: Mapped[int] = mapped_column(ForeignKey("goals.id", ondelete="CASCADE"))
+    monday: Mapped[date]
+    due: Mapped[int]
+    held: Mapped[float]
+    on_course: Mapped[bool]
+    miles: Mapped[float]
+    bonus: Mapped[int] = mapped_column(default=0)
+    waypoint: Mapped[int] = mapped_column(default=0)  # miles from a waypoint
+
+    __table_args__ = (UniqueConstraint("goal_id", "monday", name="uq_goal_weeks_goal_monday"),)
+
+
+class Waypoint(db.Model):
+    """a checkpoint someone wrote for a goal, such as running 5 km without stopping"""
+
+    __tablename__ = "waypoints"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    goal_id: Mapped[int] = mapped_column(ForeignKey("goals.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(120))
+    reached_on: Mapped[date | None]
+    # set when the week that paid it settles, and kept even if it's marked as not reached again
+    paid_week: Mapped[date | None]
+    miles: Mapped[int] = mapped_column(default=0)
+
+
+class Entry(db.Model):
+    """something added to the logbook: a photo, video, document or note for a habit or a waypoint on a day"""
+
+    __tablename__ = "entries"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    goal_id: Mapped[int] = mapped_column(ForeignKey("goals.id", ondelete="CASCADE"), index=True)
+    # deleting a habit keeps its entries, and the title it had
+    habit_id: Mapped[int | None] = mapped_column(ForeignKey("habits.id", ondelete="SET NULL"), index=True)
+    waypoint_id: Mapped[int | None] = mapped_column(ForeignKey("waypoints.id", ondelete="SET NULL"), index=True)  # instead of a habit
+    habit_title: Mapped[str] = mapped_column(String(120), default="")  # or the waypoint's
+    day: Mapped[date]
+    kind: Mapped[str] = mapped_column(String(8))  # photo, video, file or note
+    text: Mapped[str] = mapped_column(Text, default="")  # the note itself, or a file's caption
+    name: Mapped[str] = mapped_column(String(160), default="")
+    mime: Mapped[str] = mapped_column(String(100), default="")
+    size: Mapped[int] = mapped_column(default=0)
+    key: Mapped[str | None] = mapped_column(String(80))  # where the file is (services/storage.py)
+    thumb: Mapped[bool] = mapped_column(default=False)  # has a small picture next to it, at key + ".thumb"
+    fingerprint: Mapped[str] = mapped_column(String(80), default="")
+    counts: Mapped[bool] = mapped_column(default=True)  # False when the same file was added before
+    # pending while it uploads. a deleted entry keeps an empty row, because its miles stay
+    status: Mapped[str] = mapped_column(String(8), default="saved")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    habit: Mapped[Habit | None] = relationship()
+    waypoint: Mapped[Waypoint | None] = relationship()
+
+    __table_args__ = (Index("ix_entries_user_day", "user_id", "day"),)
+
+
+class DoomedFile(db.Model):
+    """a logbook file whose entry is gone. listed in the same commit that removes the entry, so a bucket
+    that can't be reached right now doesn't leave it behind for good"""
+
+    __tablename__ = "doomed_files"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(100))
+
+
+class AnchorUnlock(db.Model):
+    """an anchor design someone earned. kept for good, whatever happens to the goal"""
+
+    __tablename__ = "anchor_unlocks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    style: Mapped[str] = mapped_column(String(16))
+    earned_on: Mapped[date]
+
+    __table_args__ = (UniqueConstraint("user_id", "style", name="uq_anchor_unlocks_user_style"),)
 
 
 class CrewLink(db.Model):

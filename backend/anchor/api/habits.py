@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import re
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 
 from ..auth import ApiError, current_user, login_required
 from ..extensions import db
-from ..models import Habit, HabitLog
-from ..repository import user_today
+from ..models import Entry, Habit, HabitLog
+from ..repository import settle, user_today
 from . import body, bp, overview_response, parse_date, text
 from .goals import own_goal
 
@@ -105,6 +106,7 @@ def _no_duplicate(fields: dict, habit_id: int | None = None) -> None:
 def create_habit():
     fields = _fields(body())
     _no_duplicate(fields)
+    settle(current_user())
     last = db.session.scalar(select(func.max(Habit.position)).where(Habit.goal_id == fields["goal_id"]))
     db.session.add(Habit(user_id=current_user().id, position=(last or 0) + 1, **fields))
     db.session.commit()
@@ -115,14 +117,24 @@ def create_habit():
 @login_required
 def update_habit(habit_id: int):
     habit = _own_habit(habit_id)
-    fields = _fields(body())
+    settle(current_user())  # finished weeks keep the miles they earned under the old schedule
+    data = body()
+    fields = _fields(data)
     _no_duplicate(fields, habit.id)
+    if fields["goal_id"] != habit.goal_id:  # its logbook moves with it
+        db.session.execute(update(Entry).where(Entry.habit_id == habit.id).values(goal_id=fields["goal_id"]))
     for key, value in fields.items():
         setattr(habit, key, value)
-    # if the dates got narrower, delete logs that are now outside them
+    # if the dates got narrower, logs that are now outside them go. that can't be undone, so the
+    # app has to come back with drop_logs once the person has said yes
     outside = HabitLog.completed_on < habit.start_date
     if habit.end_date:
         outside = outside | (HabitLog.completed_on > habit.end_date)
+    lost = db.session.scalar(select(func.count()).select_from(HabitLog).where(HabitLog.habit_id == habit.id, outside))
+    if lost and not data.get("drop_logs"):
+        db.session.rollback()
+        days = "1 logged day falls" if lost == 1 else f"{lost} logged days fall"
+        raise ApiError(f"{days} outside the new dates and would be deleted for good, along with the depth earned.", 409, "history")
     db.session.execute(delete(HabitLog).where(HabitLog.habit_id == habit.id, outside))
     db.session.commit()
     return overview_response()
@@ -131,9 +143,20 @@ def update_habit(habit_id: int):
 @bp.delete("/habits/<int:habit_id>")
 @login_required
 def delete_habit(habit_id: int):
-    db.session.delete(_own_habit(habit_id))
+    habit = _own_habit(habit_id)
+    settle(current_user())
+    db.session.execute(update(Entry).where(Entry.habit_id == habit.id, Entry.status == "saved").values(habit_title=habit.title))
+    db.session.delete(habit)
     db.session.commit()
     return overview_response()
+
+
+def _commit_log() -> None:
+    """a double tap can send the same tick twice at once. the day is only stored once, so the second is a no-op"""
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
 
 
 @bp.put("/habits/<int:habit_id>/logs/<day>")
@@ -146,6 +169,7 @@ def set_log(habit_id: int, day: str):
         raise ApiError("You can't log a day that hasn't happened yet.")
     if on < habit.start_date or (habit.end_date and on > habit.end_date):
         raise ApiError("That day is outside this habit's dates.")
+    settle(current_user())  # an old day can still be ticked for depth, but its week's miles are fixed
     data = body()
     existing = db.session.scalar(
         select(HabitLog).where(HabitLog.habit_id == habit.id, HabitLog.completed_on == on)
@@ -160,7 +184,7 @@ def set_log(habit_id: int, day: str):
             db.session.add(HabitLog(habit_id=habit.id, completed_on=on, amount=amount))
         else:
             existing.amount = amount
-        db.session.commit()
+        _commit_log()
         return overview_response()
     done = bool(data.get("done"))
     if done and existing is None:
@@ -169,7 +193,7 @@ def set_log(habit_id: int, day: str):
         existing.amount = habit.target  # ticking a partial day fills it up
     elif not done and existing is not None:
         db.session.delete(existing)
-    db.session.commit()
+    _commit_log()
     return overview_response()
 
 

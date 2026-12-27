@@ -144,3 +144,9 @@ def test_longest_streak_skips_rest_days():
 def test_hold_rate_only_counts_scheduled_days():
     # last 7 days (wed -6 .. tue 0): wed, fri, mon are due. two held
     assert hold_rate([scheduled([-1, -6])], TODAY, 7) == 2 / 3
+
+
+def test_partial_amount_counts_in_todays_metres():
+    h = habit([])
+    h.target, h.amounts = 20, {TODAY: 10}
+    assert overview([h], [], TODAY)["summary"]["today_metres"] == 5

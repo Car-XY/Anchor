@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from math import ceil
 from typing import Iterable
 
 # % of due habits held over the last 7 days
@@ -46,11 +47,22 @@ class HabitData:
     unit: str = ""
     amounts: dict[date, int] = field(default_factory=dict)  # logged amounts, held or partial
     active: bool = True  # False while its goal is paused, completed or archived
+    # when its goal was paused: (first day, day it resumed), the second None while it still is
+    pauses: list[tuple[date, date | None]] = field(default_factory=list)
     remind_at: str | None = None
     position: int = 0
+    entries: list[tuple[date, int]] = field(default_factory=list)  # logbook entries: (day, miles it's worth)
+    entry_days: dict[date, int] = field(default_factory=dict)  # how many are in the logbook for a day
 
     def in_range(self, day: date) -> bool:
         return self.start <= day and (self.end is None or day <= self.end)
+
+    def paused_on(self, day: date) -> bool:
+        return any(a <= day and (b is None or day < b) for a, b in self.pauses)
+
+    def scheduled(self, day: date) -> bool:
+        """one of its weekdays (habits on set days only)"""
+        return bool(self.days >> day.weekday() & 1)
 
     def partial(self, day: date) -> float:
         """0..1 credit for a day that wasn't fully held (quantity habits only)"""
@@ -70,21 +82,25 @@ class HabitData:
         times still needed this week fill every day that's left. so 3 a week held on mon, wed
         and fri never has a missed day, but holding it zero times shows misses on fri, sat, sun
         """
-        if not self.active or not self.in_range(day):
+        if not self.in_range(day) or self.paused_on(day):
+            return False
+        if not self.active and not self.pauses:
             return False
         if self.per_week:
             if day in self.done:
                 return True
             monday = day - timedelta(days=day.weekday())
             before = sum(1 for k in range(day.weekday()) if monday + timedelta(days=k) in self.done)
-            needed = self.per_week - before
+            # a week that was partly paused asks for its share of the count
+            paused = sum(1 for k in range(7) if self.paused_on(monday + timedelta(days=k)))
+            needed = ceil(self.per_week * (7 - paused) / 7) - before
             if needed <= 0:
                 return False
             last = monday + timedelta(days=6)
             if self.end and self.end < last:
                 last = self.end
             return needed >= (last - day).days + 1
-        return bool(self.days >> day.weekday() & 1)
+        return self.scheduled(day)
 
 
 def weekdays(mask: int) -> list[int]:
@@ -101,6 +117,16 @@ class GoalData:
     color: str = "#5EC8E5"
     status: str = "active"
     completed_on: date | None = None
+    paused_until: date | None = None  # the day a pause with an end date finishes
+    pauses: list[tuple[date, date | None]] = field(default_factory=list)
+    entries: int = 0  # in its logbook
+    target_on: date | None = None
+    laurel_on: date | None = None
+    waypoints: list[dict] = field(default_factory=list)
+    waypoints_left: int = 0  # how many more can still earn miles
+    then_now: list[dict] | None = None  # two logbook photos, as the logbook sends them
+    voyage: dict | None = None  # miles and weeks on course (services/voyage.py)
+    mastery: dict | None = None  # what its boat wears on top of its tier
 
 
 @dataclass
@@ -256,6 +282,7 @@ def habit_payload(h: HabitData, today: date) -> dict:
         "remind_at": h.remind_at,
         "position": h.position,
         "active": h.active,
+        "pauses": [[a.isoformat(), b.isoformat() if b else None] for a, b in h.pauses],
         # flexible habits show on Today until the week's count is met, even when not strictly due
         "open_today": h.active and h.in_range(today) and today not in h.done
         and (h.is_due(today) or bool(h.per_week and h.week_done(today) < h.per_week)),
@@ -268,6 +295,7 @@ def habit_payload(h: HabitData, today: date) -> dict:
         "color": h.color,
         "days": weekdays(h.days),
         "done": sorted(d.isoformat() for d in h.done if d >= cutoff),
+        "entries": {d.isoformat(): n for d, n in sorted(h.entry_days.items()) if d >= cutoff},
         "streak": streak(h, today),
         "longest_streak": longest_streak(h),
         "rate30": None if rate30 is None else round(rate30, 4),
@@ -291,6 +319,16 @@ def goal_payload(g: GoalData, habits: list[HabitData], today: date) -> dict:
         "habit_ids": [h.id for h in sorted(habits, key=lambda h: (h.position, h.id))],
         "status": g.status,
         "completed_on": g.completed_on.isoformat() if g.completed_on else None,
+        "paused_until": g.paused_until.isoformat() if g.paused_until else None,
+        "pauses": [[a.isoformat(), b.isoformat() if b else None] for a, b in g.pauses],
+        "voyage": g.voyage,
+        "mastery": g.mastery,
+        "entries": g.entries,
+        "target_on": g.target_on.isoformat() if g.target_on else None,
+        "laurel_on": g.laurel_on.isoformat() if g.laurel_on else None,
+        "waypoints": g.waypoints,
+        "waypoints_left": g.waypoints_left,
+        "then_now": g.then_now,
         "depth": depth,
         "week": metres(holds(habits, today - timedelta(days=6))),
         "zone": zone_info(depth),
@@ -311,7 +349,9 @@ def overview(
 ) -> dict:
     """everything the frontend needs in one response"""
     goals = goals or []
-    rate7 = hold_rate(habits, today, 7)
+    # the sea only follows goals being worked on: pausing or finishing one takes it out
+    live = [h for h in habits if h.active]
+    rate7 = hold_rate(live, today, 7)
     habits = sorted(habits, key=lambda h: (h.position, h.id))
     payload_habits = [habit_payload(h, today) for h in habits]
     due = [h for h in payload_habits if h["due_today"]]
@@ -332,7 +372,7 @@ def overview(
         "zones": [{"key": k, "name": n, "from": m} for k, n, m in ZONES],
         "summary": {
             "hold_rate_7": None if rate7 is None else round(rate7, 4),
-            "sea_days": days_counted(habits, today, 7),
+            "sea_days": days_counted(live, today, 7),
             "sea_state": sea_state(rate7),
             "due_today": len(due),
             "done_today": len(done),
@@ -342,7 +382,7 @@ def overview(
             "days_aboard": (today - first).days + 1 if first and first <= today else 0,
             "depth": metres(holds(habits)),
             "week": metres(holds(habits, today - timedelta(days=6))),
-            "today_metres": len(done) * METRES_PER_HOLD,
+            "today_metres": metres(holds(habits, today)),
             "goals_anchored": sum(1 for g in payload_goals if g["all_done"] and g["status"] == "active"),
             "goals_due": sum(1 for g in payload_goals if g["due_today"] and g["status"] == "active"),
             "deepest": {"goal_id": deepest["id"], "title": deepest["title"], "depth": deepest["depth"]}
@@ -407,10 +447,11 @@ def insights(habits: list[HabitData], today: date, reflections: list[ReflectionD
 
     # habits that move together: agreement on the last 60 days both were due
     pairs = []
+    last60 = [today - timedelta(days=k) for k in range(1, 61)]
+    due_days = [{d for d in last60 if h.is_due(d)} for h in habits]  # once each, not once per pair
     for i, a in enumerate(habits):
-        for b in habits[i + 1:]:
-            both = [today - timedelta(days=k) for k in range(1, 61)]
-            both = [d for d in both if a.is_due(d) and b.is_due(d)]
+        for j, b in enumerate(habits[i + 1:], i + 1):
+            both = due_days[i] & due_days[j]
             if len(both) < 14:
                 continue
             xa = [d in a.done for d in both]

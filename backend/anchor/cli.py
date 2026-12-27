@@ -20,6 +20,18 @@ from .services.demo import CREW, crew_logs, demo_goals, demo_habits, demo_reflec
 
 
 def register_cli(app: Flask) -> None:
+    @app.cli.command("bucket-cors")
+    @click.argument("origins", nargs=-1, required=True)
+    def bucket_cors(origins: tuple[str, ...]):
+        """Let pages at these addresses upload to the logbook's bucket, like https://my-anchor.example"""
+        from .services.storage import BucketStore, make_store
+
+        store = make_store(app.config)
+        if not isinstance(store, BucketStore):
+            raise click.ClickException("No bucket is set up. Add its variables to this service first.")
+        store.allow_uploads_from([o.rstrip("/") for o in origins])
+        click.echo(f"Uploads allowed from {', '.join(origins)}")
+
     @app.cli.command("import-legacy")
     @click.argument("path", type=click.Path(exists=True, dir_okay=False, path_type=Path))
     def import_legacy(path: Path):

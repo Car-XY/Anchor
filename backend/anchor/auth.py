@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import re
+import time
+from collections import defaultdict, deque
 from functools import wraps
+from threading import Lock
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import Blueprint, g, jsonify, request, session
@@ -24,11 +28,45 @@ class ApiError(Exception):
         self.message, self.status, self.field = message, status, field
 
 
+def password_mark(user: User) -> str:
+    """kept in the session cookie. a new password changes it, which signs out every other device"""
+    return hashlib.sha256(user.password_hash.encode()).hexdigest()[:16]
+
+
 def current_user() -> User | None:
     if "user" not in g:
         uid = session.get("user_id")
-        g.user = db.session.get(User, uid) if uid else None
+        user = db.session.get(User, uid) if uid else None
+        g.user = user if user and session.get("mark") == password_mark(user) else None
     return g.user
+
+
+# wrong passwords per account. kept in memory because the server is one process (see the Dockerfile);
+# with more than one, each would count for itself
+MAX_WRONG = 10
+WRONG_WINDOW = 10 * 60
+_wrong: dict[str, deque[float]] = defaultdict(deque)
+_wrong_lock = Lock()
+
+
+def password_ok(username: str, password_hash: str | None, password) -> bool:
+    """check a password, and stop answering for a while after too many wrong ones"""
+    key, now = username.lower(), time.monotonic()
+    with _wrong_lock:
+        for name in [n for n, times in _wrong.items() if now - times[-1] > WRONG_WINDOW]:
+            del _wrong[name]
+        tries = _wrong.get(key, ())
+        if sum(now - t < WRONG_WINDOW for t in tries) >= MAX_WRONG:
+            raise ApiError("Too many wrong passwords. Wait 10 minutes and try again.", 429, field="password")
+    if password_hash and isinstance(password, str) and check_password_hash(password_hash, password):
+        with _wrong_lock:
+            _wrong.pop(key, None)
+        return True
+    with _wrong_lock:
+        _wrong[key].append(now)
+        while len(_wrong[key]) > MAX_WRONG:
+            _wrong[key].popleft()
+    return False
 
 
 def login_required(view):
@@ -42,7 +80,7 @@ def login_required(view):
 
 
 def valid_timezone(name: str | None) -> str | None:
-    if not name:
+    if not name or not isinstance(name, str) or len(name) > 64:
         return None
     try:
         ZoneInfo(name)
@@ -52,9 +90,10 @@ def valid_timezone(name: str | None) -> str | None:
 
 
 def _credentials() -> tuple[str, str, dict]:
-    data = request.get_json(silent=True) or {}
-    username = (data.get("username") or "").strip()
-    password = data.get("password") or ""
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    username, password = (v if isinstance(v, str) else "" for v in (data.get("username"), data.get("password")))
+    username = username.strip()
     if not username:
         raise ApiError("Enter your username.", field="username")
     if not password:
@@ -66,6 +105,7 @@ def _start_session(user: User):
     session.clear()
     session.permanent = True
     session["user_id"] = user.id
+    session["mark"] = password_mark(user)
     g.user = user
 
 
@@ -73,6 +113,8 @@ def _start_session(user: User):
 def get_session():
     """current user + a csrf token for the frontend to send back on POST/PATCH/DELETE"""
     user = current_user()
+    if user:
+        session.modified = True  # opening the app restarts the 30 days (see config.py)
     return jsonify(user=user.to_dict() if user else None, csrf=generate_csrf())
 
 
@@ -110,7 +152,7 @@ def register():
 def login():
     username, password, data = _credentials()
     user = db.session.scalar(select(User).where(func.lower(User.username) == username.lower()))
-    if user is None or not check_password_hash(user.password_hash, password):
+    if not password_ok(username, user and user.password_hash, password):
         raise ApiError("That username and password don't match.", 401)
     tz = valid_timezone(data.get("timezone"))
     if tz and tz != user.timezone:

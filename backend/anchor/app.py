@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import logging
 import mimetypes
+import os
+import re
+from urllib.parse import urlsplit
 
 from flask import Flask, abort, jsonify, request, send_from_directory
 from flask_wtf.csrf import CSRFError
@@ -9,7 +14,8 @@ from sqlalchemy import event
 from sqlalchemy.engine import Engine
 from werkzeug.exceptions import HTTPException
 
-from .config import BACKEND_DIR, Config
+from .compress import shrink
+from .config import BACKEND_DIR, ON_RAILWAY, Config
 from .extensions import csrf, db, migrate
 
 
@@ -23,11 +29,26 @@ def _sqlite_pragmas(dbapi_conn, _record):
         cur.close()
 
 
+def _page_policy(dist, bucket: str) -> str:
+    """content security policy: only our own files may run. the page's small inline script (it sets the
+    theme before first paint) is allowed by its hash. logbook files go to and from the bucket"""
+    host = urlsplit(bucket).netloc
+    files = f" https://{host} https://*.{host}" if host else ""
+    page = dist / "index.html"
+    inline = re.findall(r"<script>(.*?)</script>", page.read_text("utf-8"), re.S) if page.is_file() else []
+    hashes = "".join(f" 'sha256-{base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()}'" for s in inline)
+    return (
+        f"default-src 'self'; script-src 'self'{hashes}; style-src 'self' 'unsafe-inline'; "
+        f"img-src 'self' data: blob:{files}; media-src 'self' blob:{files}; connect-src 'self'{files}; font-src 'self' data:; "
+        "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    )
+
+
 def create_app(config: type[Config] = Config) -> Flask:
     app = Flask(__name__)
     app.config.from_object(config)
-    if not app.config["SECRET_KEY"] or app.config["SECRET_KEY"] == "local-dev-key-only":
-        logging.getLogger(__name__).warning("SECRET_KEY is not set; using an insecure development key.")
+    if ON_RAILWAY and not os.environ.get("SECRET_KEY"):
+        logging.getLogger(__name__).warning("SECRET_KEY is not set, so every deploy signs everyone out. Add it in Railway.")
 
     db.init_app(app)
     migrate.init_app(app, db, directory=str(BACKEND_DIR / "migrations"))
@@ -64,13 +85,17 @@ def create_app(config: type[Config] = Config) -> Flask:
             return jsonify(error=err.description), err.code
         return err
 
+    policy = _page_policy(app.config["FRONTEND_DIST"], app.config["UPLOADS_BUCKET"].get("endpoint", ""))
+
     @app.after_request
     def _headers(resp):
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("Referrer-Policy", "same-origin")
+        resp.headers.setdefault("X-Frame-Options", "DENY")
+        resp.headers.setdefault("Content-Security-Policy", policy)
         if request.path.startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
-        return resp
+        return shrink(resp)
 
     @app.get("/api/health")
     def health():
@@ -93,6 +118,8 @@ def create_app(config: type[Config] = Config) -> Flask:
             elif path == "sw.js":  # the service worker has to update as soon as a new build ships
                 resp.cache_control.no_cache = True
             return resp
+        if path.startswith("assets/"):  # a file from another version: the page itself isn't an answer
+            abort(404)
         if (dist / "index.html").is_file():
             resp = send_from_directory(dist, "index.html")
             resp.cache_control.no_cache = True

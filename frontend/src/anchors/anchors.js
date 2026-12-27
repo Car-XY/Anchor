@@ -1,6 +1,9 @@
 // anchor designs for goals. each one is drawn in a 100 x 120 box with the ring
 // at the top (50, 13), so the chain always attaches in the same place
 
+/** the anchors that are drawn as prizes, and shown a little bigger where they're picked */
+export const PRIZES = ['claw', 'stockless', 'northill', 'trotman', 'northstar'];
+
 export const ANCHOR_STYLES = {
   classic: 'Classic',
   navy: 'Navy',
@@ -8,6 +11,12 @@ export const ANCHOR_STYLES = {
   grapnel: 'Grapnel',
   danforth: 'Danforth',
   plough: 'Plough',
+  killick: 'Killick',
+  claw: 'Claw',
+  stockless: 'Stockless',
+  northill: 'Northill',
+  trotman: 'Trotman',
+  northstar: 'North Star',
 };
 
 // muted, earthy goal colours: readable on the warm dark and the paper theme without glowing
@@ -116,6 +125,171 @@ const SHAPES = {
   },
 };
 
+// a killick: a stone caged in bent wooden staves, on a crossbar with pointed ends. the oldest kind there is
+const STAVE_L = 'M46.5 25C36 37 27.5 49 27.5 63C27.5 77 34 88 42.5 97.5L48.5 94C40.5 85 34.5 75.5 34.5 63C34.5 51 42 40.5 51.5 30Z';
+SHAPES.killick = {
+  parts: [
+    P('M50 36C61.5 36 69 48.5 69 63C69 78.5 61 91 50 91C39 91 31 78.5 31 63C31 48.5 38.5 36 50 36Z', 'r', { dim: 0.12 }),
+    P('M5 79C12 90 28 98 50 98C72 98 88 90 95 79C96.5 97 78 111.5 50 111.5C22 111.5 3.5 97 5 79Z', 'v'),
+    P(STAVE_L, 'd'), P(flip(STAVE_L), 'd', { dim: 0.14 }),
+    P('M46.8 26L53.2 26L53.6 97L46.4 97Z'),
+    P('M38.5 39.5C46 37.6 54 37.6 61.5 39.5L62.5 45.5C54 43.6 46 43.6 37.5 45.5Z', 'y'),
+    P('M37.5 93C46 91.2 54 91.2 62.5 93L62.5 103C54 104.8 46 104.8 37.5 103Z', 'y'),
+  ],
+  shine: ['M33 50C30.5 56 30 66 32 74', 'M10 88C18 98 30 103.6 42 105', 'M41 95.8C47 94.8 53 94.8 59 95.8'],
+};
+
+// ---- the earned anchors ----
+// prizes for weeks on course, so they carry more than the ones everyone starts with: gold fittings,
+// a cut gem and engraving. m picks a part's metal ('gold', 'gem' or the goal's own colour), and rim
+// gives a part its own dark edge where it lies on top of others
+const GOLD = '#E2B04A';
+const SILVER = '#DCE3EC'; // for goals whose own colour is yellow, where gold wouldn't show
+const goldish = (c) => {
+  if (!isHex(c)) return false;
+  const [red, green, blue] = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+  return Math.min(red, green) - blue > 40;
+};
+const G = { m: 'gold', rim: 1.5 };
+const n1 = (v) => +v.toFixed(1);
+const at = (cx, cy, r, deg) => {
+  const a = (deg * Math.PI) / 180;
+  return `${n1(cx + r * Math.sin(a))} ${n1(cy - r * Math.cos(a))}`;
+};
+// a round gem in a gold setting: the facets are lit from the top left
+const gem = (cx, cy, r) => [
+  P(circ(cx, cy, r + 3), 'r', G),
+  P(circ(cx, cy, r), 'r', { m: 'gem', rim: 1 }),
+  P(`M${at(cx, cy, r, -80)}L${at(cx, cy, r * 0.5, -60)}L${at(cx, cy, r * 0.5, 30)}L${at(cx, cy, r, 50)}A${r} ${r} 0 0 0 ${at(cx, cy, r, -80)}Z`, 'd', { m: 'shine' }),
+];
+
+// the claw: a dragon's foot. four talons rise out of one scaled palm, tipped in gold, round a gem
+const TALON_L = 'M50 115C25 114 7 99 4.5 75C3.5 61 8.5 51 19 42C17 55 20 65 27 74C34 84 42 88 50 90Z';
+const TALON_TIP_L = 'M19 42C10 49.7 5.2 58 4.3 68Q12 63.5 21.6 66C18.4 59 17.6 51 19 42Z';
+const TOE_L = 'M50 110C34 107 25.5 97 25 82C25 72 28.5 64 36 57C35.5 67 38 75 43 82L50 88Z';
+const TOE_TIP_L = 'M36 57C30.5 62.2 27 67.8 25.6 74.5Q31.5 71.5 38 74C36.2 69 35.6 63.5 36 57Z';
+SHAPES.claw = {
+  parts: [
+    P(TALON_L, 'd'), P(flip(TALON_L), 'd', { dim: 0.12 }),
+    P(TALON_TIP_L, 'd', G), P(flip(TALON_TIP_L), 'd', G),
+    P(TOE_L, 'd', { rim: 1.6 }), P(flip(TOE_L), 'd', { rim: 1.6, dim: 0.12 }),
+    P(TOE_TIP_L, 'd', G), P(flip(TOE_TIP_L), 'd', G),
+    P('M45.5 26L43 88H57L54.5 26Z', 'x', { rim: 1.4 }),
+    P('M41 36H59L57.5 43.5H42.5Z', 'x', G),
+    ...gem(50, 95, 9.5),
+  ],
+  cuts: ['M45.4 50L50 54L54.6 50M45 58L50 62L55 58M44.6 66L50 70L55.4 66M44.2 74L50 78L55.8 74', 'M10 80Q16 76 23 78M14 89Q20 84 28 85.5M21 98Q25 92 31 92.5', 'M90 80Q84 76 77 78M86 89Q80 84 72 85.5M79 98Q75 92 69 92.5'],
+  shine: ['M7.5 74C9 90 19 102 33 108', 'M28.5 82C29.5 89 32 94.5 36 98.5'],
+};
+
+// the stockless: a flagship's bower. gold-edged flukes, a gold crest on the tripping head and the
+// chain wound round the shank, the way it lies on an admiral's badge
+const FLUKE_UP_L = 'M20 98C15 78 16.5 57 26.5 36C34 52 39 72 40 97Z';
+const INLAY_L = 'M26.5 45C30.5 58 33.5 74 34.5 92L25 92C22 76 22.5 60 26.5 45Z';
+const FULLER_L = 'M27 56C29.5 66 31 78 31.3 90L27.8 90C26 78 25.8 66 27 56Z';
+const link = (x, y, deg) => {
+  const p = (dx, dy) => { const a = (deg * Math.PI) / 180; return `${n1(x + dx * Math.cos(a) - dy * Math.sin(a))} ${n1(y + dx * Math.sin(a) + dy * Math.cos(a))}`; };
+  const loop = (w, h) => `M${p(-w, 0)}C${p(-w, -h * 1.3)} ${p(w, -h * 1.3)} ${p(w, 0)}C${p(w, h * 1.3)} ${p(-w, h * 1.3)} ${p(-w, 0)}Z`;
+  return P(loop(4.4, 3.2) + loop(2.1, 1.1), 'd', { ...G, rim: 1.1, evenodd: true });
+};
+const chainOver = (y) => [link(43, y - 3.2, 24), link(57, y + 3.2, 24), link(50, y, 24)];
+SHAPES.stockless = {
+  parts: [
+    P(FLUKE_UP_L, 'd'), P(flip(FLUKE_UP_L), 'd', { dim: 0.14 }),
+    P(INLAY_L, 'd', G), P(flip(INLAY_L), 'd', G),
+    P(FULLER_L, 'x', { dim: 0.3 }), P(flip(FULLER_L), 'x', { dim: 0.36 }),
+    P('M44.5 26H55.5L58 94H42Z'),
+    ...chainOver(41), ...chainOver(57), ...chainOver(73),
+    P('M9 94C23 88.5 36 87 50 87C64 87 77 88.5 91 94L95 108C80 114.5 65 117 50 117C35 117 20 114.5 5 108Z', 'y'),
+    P('M9 94C23 88.5 36 87 50 87C64 87 77 88.5 91 94L92 97.6C78 92.3 64 90.8 50 90.8C36 90.8 22 92.3 8 97.6Z', 'y', G),
+    P('M36 88H64V101C64 109 57 114 50 118C43 114 36 109 36 101Z', 'd', G),
+    P('M39.5 91.5H60.5V101C60.5 106.8 55.5 110.6 50 113.8C44.5 110.6 39.5 106.8 39.5 101Z', 'd', { m: 'gem' }),
+    P(starPath(50, 101, 8.6, 3.7, 5), 'd', { m: 'gold', rim: 0.8 }),
+    ...[14, 25, 75, 86].map((x) => P(circ(x, x < 50 ? 105 + (x - 14) * 0.2 : 105 + (86 - x) * 0.2, 2), 'r', G)),
+  ],
+  shine: ['M21 72C20.5 80 21.2 86 22 91'],
+};
+
+// the northill: it held flying boats, so its arms are a pair of wings
+const WING_L = 'M49 86C34 82 18 68 5 40C1 51 2 62 9 71C5.5 70.5 3.5 71.5 4 74C7 83 13 89 20.5 91C17 91.5 15.5 93 17 95.5C22 102.5 28.5 105.5 35.5 105.5C33.5 107 34 109 36.5 110C41 112 45 112.5 50 112.5Z';
+const WING_EDGE_L = 'M50 90C34 86 17 71 5 40C4 43 3.3 46 3 49C14 74 31 89 50 96Z';
+SHAPES.northill = {
+  parts: [
+    P(WING_L, 'v'), P(flip(WING_L), 'v', { dim: 0.12 }),
+    P(WING_EDGE_L, 'd', G), P(flip(WING_EDGE_L), 'd', G),
+    P('M46 26L45 92H55L54 26Z', 'x', { rim: 1.4 }),
+    P('M42.5 38H57.5V44H42.5Z', 'x', G), P('M43.5 60H56.5V64H43.5Z', 'x', G),
+    P('M50 84C58 86 63 91 63 98C63 106 57 111 50 119C43 111 37 106 37 98C37 91 42 86 50 84Z', 'd', G),
+    ...gem(50, 98, 7.5).slice(1),
+  ],
+  cuts: ['M9 71C17 77.5 26 83 35 86.5M20.5 91C26 93.5 31 95 37 95.5M35.5 105.5C38 105.5 40 105 42 104', 'M91 71C83 77.5 74 83 65 86.5M79.5 91C74 93.5 69 95 63 95.5M64.5 105.5C62 105.5 60 105 58 104', 'M7 62C11 69 16 74.5 22 79M13 82C18 86 24 88.5 30 90M93 62C89 69 84 74.5 78 79M87 82C82 86 76 88.5 70 90'],
+  shine: ['M47.8 47V58', 'M47.5 67V82'],
+};
+
+// the trotman: its arms swing on a pin, so they hang from a ship's wheel put hard over. the flukes
+// are barbed like harpoons and the stock ends in crowns
+const tilt = (d) => d.replace(/(-?\d*\.?\d+)\s+(-?\d*\.?\d+)/g, (_, x, y) => {
+  const a = (-11 * Math.PI) / 180;
+  const [dx, dy] = [x - 50, y - 86];
+  return `${n1(50 + dx * Math.cos(a) - dy * Math.sin(a))} ${n1(86 + dx * Math.sin(a) + dy * Math.cos(a))}`;
+});
+const TROT_ARM = 'M50 113C28 112 13 98 10 74L18 72C22 91 34 100 50 101C66 100 78 91 82 72L90 74C87 98 72 112 50 113Z';
+const TROT_BARB = 'M13 46C18 55 23 64 30 71L21.5 72.5L25 82L15.5 76L6 84L7 74L1 75C5 66 9 56 13 46Z';
+const TROT_VEIN = 'M13 53C15.5 60 17 66 17.5 73L13.5 75L9.5 74C10 67 11.5 60 13 53Z';
+const wheel = (cx, cy, r, turn) => {
+  const spoke = (k) => {
+    const a = turn + k * 45;
+    const side = (rr, w, s) => at(cx, cy, Math.hypot(rr, w), a + (s * Math.atan2(w, rr) * 180) / Math.PI);
+    return P(`M${side(4, 1.5, -1)}L${side(r + 3, 1.5, -1)}L${side(r + 5, 2.6, -1)}L${side(r + 9, 1.8, -1)}L${side(r + 9, 1.8, 1)}L${side(r + 5, 2.6, 1)}L${side(r + 3, 1.5, 1)}L${side(4, 1.5, 1)}Z`, 'd', G);
+  };
+  return [...[0, 1, 2, 3, 4, 5, 6, 7].map(spoke), P(circ(cx, cy, r + 1.5) + circ(cx, cy, r - 3.5), 'd', { ...G, evenodd: true }), ...gem(cx, cy, 4.6)];
+};
+const crown = (x) => P(`M${x - 6} 40L${x - 7.5} 27L${x - 3} 32L${x} 24L${x + 3} 32L${x + 7.5} 27L${x + 6} 40Z`, 'd', G);
+SHAPES.trotman = {
+  parts: [
+    P(tilt(TROT_ARM), 'v'),
+    P(tilt(TROT_BARB), 'd', { rim: 1.4 }), P(tilt(flip(TROT_BARB)), 'd', { rim: 1.4 }),
+    P(tilt(TROT_VEIN), 'd', G), P(tilt(flip(TROT_VEIN)), 'd', G),
+    P('M45.5 26L44 88H56L54.5 26Z', 'x', { rim: 1.4 }),
+    P('M22 33.5C38 31.5 62 31.5 78 33.5V38.5C62 40.5 38 40.5 22 38.5Z', 'y', { rim: 1.4 }),
+    crown(18), crown(82),
+    P('M43 31H57V41H43Z', 'x', G),
+    ...wheel(50, 88, 17, 12),
+  ],
+  cuts: ['M47 48H53M46.7 53H53.3M46.5 58H53.5'],
+  shine: ['M26 34.5C31 33.9 36 33.6 40 33.5', 'M60 33.5C65 33.6 70 33.9 74 34.5'],
+};
+
+// the North Star: a gold anchor nearly hidden behind the star it's named after, cut like a gem in
+// the goal's colour. the light halves are close to white, so it shows on gold whatever the colour is
+function starPath(cx, cy, r, inner, points, turn = 0) {
+  let d = '';
+  for (let i = 0; i < points * 2; i++) d += `${i ? 'L' : 'M'}${at(cx, cy, i % 2 ? inner : r, turn + (i * 180) / points)}`;
+  return `${d}Z`;
+}
+const star4 = (cx, cy, rs, inner, turn = 0) => [0, 1, 2, 3].flatMap((k) => [-1, 1].map((side) => {
+  const r = rs[k % rs.length];
+  const a = k * 90 + turn;
+  return P(`M${cx} ${cy}L${at(cx, cy, r, a)}L${at(cx, cy, inner, a + side * 45)}Z`, 'd', { m: side < 0 ? 'pale' : 'deep' });
+}));
+const rim4 = (cx, cy, rs, inner, turn = 0) => P(`M${[0, 1, 2, 3].map((k) => `${at(cx, cy, rs[k % rs.length], k * 90 + turn)}L${at(cx, cy, inner, k * 90 + 45 + turn)}`).join('L')}Z`, 'd', { m: 'deep', rim: 3.4 });
+const NS_FLUKE = 'M17 40C19 51 24 60 32 67C25.5 66.5 20 69 16 74C12 70.5 7 69.5 1.5 70.5C8 62 13.5 52 17 40Z';
+SHAPES.northstar = {
+  gold: true,
+  parts: [
+    P(NS_FLUKE, 'd'), P(flip(NS_FLUKE), 'd'),
+    P('M50 114C27 113 13 96 11 66L19 65.5C22 87 33 102 50 103C67 102 78 87 81 65.5L89 66C87 96 73 113 50 114Z', 'v'),
+    P('M46 26L45 92H55L54 26Z'),
+    P('M27 30.5C40 29 60 29 73 30.5V35.5C60 37 40 37 27 35.5Z', 'y'),
+    P('M22 25L29 33L22 41L15 33Z', 'd'), P('M78 25L85 33L78 41L71 33Z', 'd'),
+    P(circ(50, 80, 21) + circ(50, 80, 17), 'd', { ...G, evenodd: true }),
+    rim4(50, 80, [23], 8, 45), ...star4(50, 80, [23], 8, 45),
+    rim4(50, 80, [42, 32, 39, 32], 10), ...star4(50, 80, [42, 32, 39, 32], 10),
+    P(circ(50, 80, 3.4), 'r', { m: 'shine' }),
+  ],
+  shine: ['M30.5 31.5C38 30.7 44 30.5 48 30.5', 'M14.5 72C17 88 25 99.5 36 105'],
+};
+
 const GRAD = {
   x: 'x1="0" y1="0" x2="1" y2="0"',
   y: 'x1="0" y1="0" x2="0" y2="1"',
@@ -139,20 +313,30 @@ function draw(style, c) {
   const s = SHAPES[style] || SHAPES.classic;
   const parts = [RING, EYE, ...s.parts];
   const id = `anc${++ids}-`;
-  const ink = tone(c, -0.55);
+  const main = s.gold ? GOLD : c;
+  const ink = tone(main, -0.55);
+  // each metal a part can ask for, made only when this anchor uses it
+  const trim = !s.gold && goldish(c) ? SILVER : GOLD;
+  const metals = { gold: trim, gem: tone(c, -0.12), pale: tone(c, 0.72), deep: tone(c, -0.22) };
+  const used = new Set(parts.map((p) => p.m).filter((m) => metals[m]));
+  const fillOf = (p) => (p.m === 'shine' ? tone(c, 0.7) : `url(#${id}${p.m ?? ''}${p.g})`);
   const rule = (p) => (p.evenodd ? ' fill-rule="evenodd"' : '');
   // one thick dark pass under everything gives the whole anchor a single clean outline
   const outline = parts.map((p) => `<path d="${p.d}"${rule(p)} style="fill:${ink};stroke:${ink}" stroke-width="3.6" stroke-linejoin="round"/>`).join('');
+  const rim = (p) => (p.rim ? ` stroke-width="${p.rim}" stroke-linejoin="round" paint-order="stroke" style="fill:${fillOf(p)};stroke:${p.m === 'gold' ? tone(trim, -0.62) : ink}"` : ` style="fill:${fillOf(p)}"`);
   const body = parts
-    .map((p) => `<path d="${p.d}"${rule(p)} fill="url(#${id}${p.g})"/>` + (p.dim ? `<path d="${p.d}"${rule(p)} fill="#000" opacity="${p.dim}"/>` : ''))
+    .map((p) => `<path d="${p.d}"${rule(p)}${rim(p)}/>` + (p.dim ? `<path d="${p.d}"${rule(p)} fill="#000" opacity="${p.dim}"/>` : ''))
     .join('');
   const shine = [ringShine, ...s.shine].map((d) => `<path d="${d}"/>`).join('');
   return {
-    defs: `<defs>${metal(id, c)}</defs>`,
+    defs: `<defs>${metal(id, main)}${[...used].map((m) => metal(`${id}${m}`, metals[m])).join('')}</defs>`,
+    ink,
+    main,
     outline,
     art:
       outline +
       body +
+      (s.cuts ? `<path d="${s.cuts.join('')}" style="stroke:${ink}" stroke-width="1.3" stroke-linecap="round" fill="none" opacity=".6"/>` : '') +
       `<g fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" opacity=".55">${shine}</g>` +
       `<circle cx="48.4" cy="23" r="1.6" fill="#fff" opacity=".6"/>`,
   };
@@ -161,7 +345,7 @@ function draw(style, c) {
 // the anchor's inner parts as svg markup (no <svg> wrapper), for drawing inside scenes
 export function anchorParts(style, color, { shadow = true } = {}) {
   const a = draw(style, color);
-  const back = shadow ? `<g transform="translate(2.5 3.5)" opacity=".45">${a.outline.replaceAll(tone(color, -0.55), tone(color, -0.7))}</g>` : '';
+  const back = shadow ? `<g transform="translate(2.5 3.5)" opacity=".45">${a.outline.replaceAll(a.ink, tone(a.main, -0.7))}</g>` : '';
   return a.defs + back + a.art;
 }
 

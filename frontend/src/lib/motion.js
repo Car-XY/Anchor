@@ -33,6 +33,29 @@ function countUp(el, delay) {
 
 const play = (el, frames, opts) => el.animate(frames, { easing: EASE, fill: 'backwards', ...opts });
 
+// a redraw replaces the bar and the rings, so their css transitions never run. read where they are
+// now, and the function returned moves the new ones on from there. one that's still moving when the
+// next redraw comes carries on from wherever it got to
+export function keepBar(bar, key) {
+  const fill = bar?.firstElementChild;
+  if (!fill || bar.dataset.bar !== String(key) || prefersReducedMotion()) return () => {};
+  const from = `${((fill.getBoundingClientRect().width / bar.getBoundingClientRect().width) * 100 || 0).toFixed(2)}%`;
+  return (root) => {
+    const next = root.querySelector('.bar > i');
+    if (next && Math.abs(parseFloat(from) - parseFloat(next.style.width)) > 0.1) play(next, [{ width: from }, { width: next.style.width }], { duration: 700 });
+  };
+}
+export function keepRings(root) {
+  if (prefersReducedMotion()) return () => {};
+  const arcs = () => [...root.querySelectorAll('[data-goal]')].map((b) => [b.dataset.goal, b.querySelector('.arc')]).filter(([, arc]) => arc);
+  const was = new Map(arcs().map(([id, arc]) => [id, getComputedStyle(arc).strokeDasharray]));
+  return () =>
+    arcs().forEach(([id, arc]) => {
+      const to = getComputedStyle(arc).strokeDasharray;
+      if (was.has(id) && was.get(id) !== to) play(arc, [{ strokeDasharray: was.get(id) }, { strokeDasharray: to }], { duration: 800 });
+    });
+}
+
 // build the charts inside root. stagger staggers sibling items in lists a little
 export function grow(root, { numbers = true } = {}) {
   if (!root || prefersReducedMotion()) return;

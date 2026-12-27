@@ -70,6 +70,7 @@ function along(stops, hour, blend) {
 }
 
 // ---------- the palette for a moment of the day ----------
+// --faint keeps 4.5:1 on every surface at every hour (night in the light theme is the tightest)
 export function daylightPalette(hour, mode = 'dark') {
   hour = ((hour % 24) + 24) % 24;
   const sun = along(STOPS, hour, mix);
@@ -85,7 +86,7 @@ export function daylightPalette(hour, mode = 'dark') {
         '--bg': bg,
         '--text': text,
         '--muted': alpha(text, 0.66),
-        '--faint': alpha(text, 0.42),
+        '--faint': alpha(text, 0.6), // keep in step with main.css: small text needs 4.5:1
         '--surface': mix(mix('#181614', sun, 0.03), '#0f1015', 0.6 * night),
         '--surface-2': mix(mix('#1f1d1a', sun, 0.03), '#15161c', 0.6 * night),
         '--rail': alpha(bg, 0.72),
@@ -104,8 +105,8 @@ export function daylightPalette(hour, mode = 'dark') {
     vars: {
       '--bg': bg,
       '--text': text,
-      '--muted': alpha(text, 0.7),
-      '--faint': alpha(text, 0.5),
+      '--muted': alpha(text, 0.77),
+      '--faint': alpha(text, 0.66),
       '--surface': mix(mix('#fbf9f4', sun, 0.03), '#d9dae1', 0.25 * night),
       '--surface-2': mix(mix('#f6f2ea', sun, 0.04), '#d0d2da', 0.25 * night),
       '--rail': alpha(bg, 0.78),

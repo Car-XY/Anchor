@@ -5,12 +5,12 @@
 //
 // each habit held lowers the anchor a step (it shakes, particles fly off). when
 // every habit under the goal is held, it drops to the floor, kicks up sand, and
-// the camera pans back up to the ship, which hoists its pennant up the mast to show the goal
+// a light runs up the chain to the ship, with the camera following, to show the goal
 // is set for the day.
 import { anchorParts, shade, tone } from '../anchors/anchors.js';
-import { flourishFor, tierFor } from '../lib/progression.js';
+import { flourishFor, milesOf, tierFor, wearOf } from '../lib/progression.js';
 import { bandOf, creatureDefs, seaLife } from './creatures.js';
-import { DAY_BALL_HIDDEN, ship } from './ships.js';
+import { chainArt, hawseFor, ship, wakeOf } from './ships.js';
 
 export { shipSvg } from './ships.js';
 
@@ -28,8 +28,7 @@ const TOP_Y = 238; // ring height when the anchor is raised
 const FLOOR_Y = FLOOR - 103 * SCALE; // ring height when it's resting on the sand
 const PARTIAL = 0.86; // partly done never quite reaches the floor
 const PIVOT = { x: 295, y: 202 }; // the ship rocks around this point
-const HAWSE = { x: AX, y: 174 }; // where the chain leaves the bow
-const CAM_TOP = -66; // the camera can rise a little above the masthead, so the depth pill over the scene doesn't hide the pennant or the topmast lantern
+const MASTHEAD = -30; // the tallest rig's top
 const SWAY = { calm: 1.6, open: 3.5, storm: 7 }; // degrees of rock
 const ROCK = { calm: 1.3, open: 1.7, storm: 2.3 }; // how fast it rocks
 
@@ -120,13 +119,11 @@ const STATIC = (id) => `
   <g data-part="vessel"></g>
   <g><path class="wave-move" data-part="wave-front" fill="url(#${id}-water)" fill-opacity=".8"/></g>
   <rect x="-10" y="${SURFACE + 60}" width="${W + 20}" height="${WORLD_H - SURFACE}" fill="url(#${id}-water)"/>
+  <g data-part="wake"></g>
   <g class="rays" data-part="rays" mask="url(#${id}-raymask)"></g>
   <g data-part="life"></g>
   <g data-part="floor"></g>
-  <g data-part="chain">
-    <line stroke="#4b5d6e" stroke-width="7" stroke-dasharray="9 4" stroke-linecap="round"/>
-    <line stroke="#8a9cab" stroke-width="2.6" stroke-dasharray="4 9" stroke-dashoffset="-6"/>
-  </g>
+  <g data-part="chain"></g>
   <g data-part="anchor"><g data-part="swing"><g class="shake"><g data-part="anchor-art" transform="scale(${SCALE})"></g></g></g></g>
   <g data-part="fx"></g>
 </g>`;
@@ -162,7 +159,7 @@ function starfish(x, y) {
     <circle cx="${x - 9}" cy="${y - 6}" r="1.6" fill="#f4c86a"/><circle cx="${x + 10}" cy="${y + 4}" r="1.6" fill="#f4c86a"/>`;
 }
 
-export function createScene(svg, { reducedMotion = false, onEvent = () => {}, onView = () => {} } = {}) {
+export function createScene(svg, { reducedMotion = false, onEvent = () => {}, onView = () => {}, topInset = () => 36 } = {}) {
   svg.setAttribute('preserveAspectRatio', 'xMidYMid slice');
   const uid = `sc${++instances}`;
   svg.innerHTML = STATIC(uid);
@@ -170,10 +167,11 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
   const stop = (k) => svg.querySelector(`[data-k="${k}"]`);
   const world = svg.querySelector('.world');
   const vessel = part('vessel');
+  const wake = part('wake');
   const anchorG = part('anchor');
   const swingG = part('swing');
   const shakeG = anchorG.querySelector('.shake');
-  const chainLines = [...part('chain').querySelectorAll('line')];
+  let chainLines = [];
   const fx = part('fx');
   const wrap = svg.parentElement;
 
@@ -181,12 +179,14 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
   let color = '#7FA8B8';
   let ringY = TOP_Y; // where the chain meets the anchor
   let camY = 0; // top of the window onto the world
+  let camTop = MASTHEAD; // how high the camera can rise
   let viewH = DEFAULT_VIEW_H; // the window's height in world units, follows the box's shape
   let rigX = 0; // the ship, chain and anchor slide sideways together when you switch goals
   let frac = 0;
   let set = false;
   let manual = false; // you scrolled the view yourself, so the camera stops following
   let seq = 0; // bumps whenever a new anchor animation starts, so old ones stop
+  let playing = ''; // what the anchor is moving to show, while it moves
   let camSeq = 0; // same for camera-only moves (the depth rail, "find my anchor")
   let sea = 'calm';
   let tod = 'day';
@@ -197,24 +197,27 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
   let rock = 0;
   let bob = 0;
   let lastView = '';
-  let ballOn = false; // the "at anchor" day shape is hoisted
-  let depth = 0; // the goal's depth in metres: picks the boat's tier and the sea life
+  let depth = 0; // the goal's depth in metres: picks the sea life (its miles pick the boat's tier)
   let tier = 0;
+  let shownStyle = 'classic'; // and the line it's drawn from, while the last goal's ship sails off
+  let shownTier = 0; // the tier the ship is drawn at (lags tier until the unlock moment)
   let flourish = 0;
+  let wear = {}; // mastery: the finish, wake and masthead this boat has on
   let style = 'classic'; // the goal's anchor, which picks its ship line
   let refit = false; // a new tier is waiting for its unlock moment before the ship is redrawn
   let band = -1; // depth band the sea life was last picked for
 
   const camMax = () => Math.max(0, WORLD_H - viewH);
-  const clampCam = (y) => Math.min(camMax(), Math.max(CAM_TOP, y));
+  const clampCam = (y) => Math.min(camMax(), Math.max(camTop, y));
   const camFor = (y) => clampCam(y - viewH * 0.66);
-  const restCam = () => (set ? CAM_TOP : camFor(ringY));
+  const restCam = () => (set ? camTop : camFor(ringY));
 
   // the hawse pipe on the bow, after the ship has rocked and bobbed
   function hawse() {
     const a = (rock * Math.PI) / 180;
-    const dx = HAWSE.x - PIVOT.x;
-    const dy = HAWSE.y - PIVOT.y;
+    const pipe = hawseFor(shownStyle, shownTier); // each ship carries its hawse pipe at its own height
+    const dx = pipe.x - PIVOT.x;
+    const dy = pipe.y - PIVOT.y;
     return {
       x: PIVOT.x + dx * Math.cos(a) - dy * Math.sin(a) + rigX,
       y: PIVOT.y + dx * Math.sin(a) + dy * Math.cos(a) + bob,
@@ -225,6 +228,7 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
   // chain can't come loose from the ship or the anchor
   function place() {
     vessel.setAttribute('transform', `translate(${rigX.toFixed(2)} ${bob.toFixed(2)}) rotate(${rock.toFixed(3)} ${PIVOT.x} ${PIVOT.y})`);
+    wake.setAttribute('transform', `translate(${rigX.toFixed(2)} ${(bob * 0.6).toFixed(2)})`);
     const ax = AX + rigX;
     const h = hawse();
     chainLines.forEach((l) => {
@@ -286,10 +290,16 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
   };
 
   // ---------- the window onto the world ----------
+  // topInset() is how much of the box, in px, is covered by pills. the camera rises far enough that
+  // they don't hide the masthead or its lantern
+  function clearMasts() {
+    camTop = MASTHEAD - (topInset() * W) / (wrap.clientWidth || 600);
+  }
   function fit() {
     const w = wrap.clientWidth || 600;
     const h = wrap.clientHeight || 440;
     viewH = Math.min(1000, Math.max(300, (W * h) / w));
+    clearMasts();
     svg.setAttribute('viewBox', `0 0 ${W} ${viewH.toFixed(2)}`);
     camY = manual ? clampCam(camY) : restCam();
     place();
@@ -305,6 +315,7 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
   function panBy(dy) {
     const next = clampCam(camY + dy);
     if (Math.abs(next - camY) < 0.01) return false;
+    camSeq++; // your scroll wins over any camera move still running
     camY = next;
     manual = true;
     place();
@@ -336,6 +347,7 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
     }
     const next = clampCam(drag.cam - dy * worldPerPx());
     if (next !== camY) {
+      camSeq++;
       camY = next;
       manual = true;
       place();
@@ -472,10 +484,14 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
     part('life').innerHTML = life;
   }
 
-  let shownTier = 0; // the tier the ship is drawn at (lags tier until the unlock moment)
   function paintVessel() {
     if (!refit) shownTier = tier;
-    vessel.innerHTML = `<g class="hull-wrap">${ship(color, { tod, sea, ball: ballOn, uid, style, tier: shownTier, flourish })}</g>`;
+    shownStyle = style;
+    vessel.innerHTML = `<g class="hull-wrap">${ship(color, { tod, sea, uid, style, tier: shownTier, wear })}</g>`;
+    wake.innerHTML = wakeOf(style, shownTier, wear.wake, uid);
+    part('chain').innerHTML = chainArt(flourish); // the streak is in its links
+    chainLines = [...part('chain').children];
+    if (svg.dataset.ready) place(); // new lines have no ends yet, and with reduced motion no frame follows
   }
 
   function paintGoal(goal) {
@@ -484,14 +500,6 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
     part('anchor-art').innerHTML = goal ? anchorParts(goal.style, color) : '';
     anchorG.style.display = goal ? '' : 'none';
     part('chain').style.display = goal ? '' : 'none';
-  }
-
-  function showBall(on) {
-    ballOn = on;
-    const ball = part('ball');
-    if (!ball) return;
-    ball.style.transform = on ? 'translate(0, 0)' : DAY_BALL_HIDDEN;
-    ball.style.opacity = on ? '1' : '0';
   }
 
   // ---------- effects ----------
@@ -524,37 +532,55 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
     if (reducedMotion) return;
     const x = AX + rigX;
     const y = FLOOR - 30;
+    // the anchor itself swells and settles
+    shakeG.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.45)', offset: 0.3 }, { transform: 'scale(.96)', offset: 0.7 }, { transform: 'scale(1)' }], { duration: 1500, easing: 'ease-in-out' });
+    // a fan of light turns slowly behind the anchor
+    const fan = el('g', {});
+    for (let i = 0; i < 12; i++) {
+      const [a, half, len] = [(i / 12) * Math.PI * 2, 0.085, i % 2 ? 430 : 560];
+      const at = (d) => `${(Math.cos(a + d) * len).toFixed(1)} ${(Math.sin(a + d) * len).toFixed(1)}`;
+      fan.append(el('path', { d: `M0 0L${at(-half)}L${at(half)}Z`, fill: i % 3 ? '#ffe7a3' : color, opacity: i % 2 ? 0.16 : 0.24 }));
+    }
+    fx.append(fan);
+    fan.animate(
+      [
+        { transform: `translate(${x}px, ${y}px) scale(.1) rotate(0deg)`, opacity: 0 },
+        { transform: `translate(${x}px, ${y}px) scale(1) rotate(14deg)`, opacity: 1, offset: 0.3 },
+        { transform: `translate(${x}px, ${y}px) scale(1.15) rotate(40deg)`, opacity: 0 },
+      ],
+      { duration: 3000, easing: 'ease-out', fill: 'forwards' },
+    ).onfinish = () => fan.remove();
     const glow = el('circle', { cx: 0, cy: 0, r: 90, fill: `url(#${uid}-glow)` });
     fx.append(glow);
     glow.animate(
       [
         { transform: `translate(${x}px, ${y}px) scale(.2)`, opacity: 0 },
-        { transform: `translate(${x}px, ${y}px) scale(1.3)`, opacity: 0.85, offset: 0.25 },
-        { transform: `translate(${x}px, ${y}px) scale(1.8)`, opacity: 0 },
+        { transform: `translate(${x}px, ${y}px) scale(3)`, opacity: 0.95, offset: 0.25 },
+        { transform: `translate(${x}px, ${y}px) scale(4)`, opacity: 0 },
       ],
       { duration: 2600, easing: 'ease-out', fill: 'forwards' },
     ).onfinish = () => glow.remove();
-    for (let i = 0; i < 3; i++) {
-      const ring = el('circle', { cx: 0, cy: 0, r: 10, fill: 'none', stroke: i === 1 ? color : '#ffe7a3', 'stroke-width': 3, 'vector-effect': 'non-scaling-stroke' });
+    for (let i = 0; i < 4; i++) {
+      const ring = el('circle', { cx: 0, cy: 0, r: 10, fill: 'none', stroke: i % 2 ? color : '#ffe7a3', 'stroke-width': 4, 'vector-effect': 'non-scaling-stroke' });
       fx.append(ring);
       ring.animate(
         [
           { transform: `translate(${x}px, ${y}px) scale(1, .55)`, opacity: 0.95 },
-          { transform: `translate(${x}px, ${y}px) scale(19, 10.5)`, opacity: 0 },
+          { transform: `translate(${x}px, ${y}px) scale(40, 24)`, opacity: 0 },
         ],
-        { duration: 1900, delay: i * 260, easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'both' },
+        { duration: 2200, delay: i * 260, easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'both' },
       ).onfinish = () => ring.remove();
     }
-    for (let i = 0; i < 34; i++) {
+    for (let i = 0; i < 56; i++) {
       const spark = i % 3 !== 0;
       const node = spark
         ? el('path', { d: 'M0 -6L1.6 -1.6L6 0L1.6 1.6L0 6L-1.6 1.6L-6 0L-1.6 -1.6Z', fill: i % 2 ? '#ffe58a' : '#fff6d6' })
         : el('circle', { r: rnd(3, 7).toFixed(1), fill: 'none', stroke: '#fff', 'stroke-width': 1.8 });
       fx.append(node);
-      const sx = x + rnd(-40, 40);
+      const sx = x + rnd(-70, 70);
       const rise = rnd(260, 620);
-      const sway = rnd(-50, 50);
-      const s = rnd(0.6, 1.3);
+      const sway = rnd(-130, 130);
+      const s = rnd(0.8, 2);
       node.animate(
         [
           { transform: `translate(${sx}px, ${y + 10}px) scale(${s * 0.4})`, opacity: 0 },
@@ -564,6 +590,22 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
         { duration: rnd(1800, 3200), delay: rnd(0, 700), easing: 'cubic-bezier(.25,.6,.35,1)', fill: 'both' },
       ).onfinish = () => node.remove();
     }
+  }
+
+  // the light has reached the ship: it flares at the bow and sparks fly off the deck
+  function cheer() {
+    if (reducedMotion) return;
+    const { x, y } = hawse();
+    const flare = el('circle', { r: 90, fill: `url(#${uid}-glow)` });
+    fx.append(flare);
+    flare.animate(
+      [
+        { transform: `translate(${x}px, ${y}px) scale(.3)`, opacity: 1 },
+        { transform: `translate(${x}px, ${y}px) scale(3)`, opacity: 0 },
+      ],
+      { duration: 1300, easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'forwards' },
+    ).onfinish = () => flare.remove();
+    burst(x, y, { count: 36, big: true });
   }
 
   // the boat just earned a new tier: a ring of gold light and sparkles around it. a rehaul
@@ -710,19 +752,28 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
     glory();
     onEvent('landed');
     ok = await tween(0, 1, 380, (t) => Math.sin(t * Math.PI), (t) => (ringY = FLOOR_Y - 12 * t), live);
-    if (!ok || !(await wait(900, live))) return;
-    // then back up to the ship, which shows it's at anchor
+    if (!ok || !(await wait(1400, live))) return;
+    // then back up to the ship, with a light running up the chain
     if (!manual) {
-      ok = await tween(camY, CAM_TOP, 2300, ease.inOut, (c) => follow(c), live);
+      const light = el('circle', { r: 26, fill: `url(#${uid}-glow)` });
+      fx.append(light);
+      const [bottom, fromTop] = [ringY, camY];
+      ok = await tween(0, 1, 2300, ease.inOut, (t) => {
+        follow(fromTop + (camTop - fromTop) * t);
+        const h = hawse();
+        light.setAttribute('cx', (AX + rigX + (h.x - AX - rigX) * t).toFixed(1));
+        light.setAttribute('cy', (bottom + (h.y - bottom) * t).toFixed(1));
+        light.setAttribute('opacity', manual ? 0 : 1); // scrolled away: let them look
+      }, live);
+      light.remove();
       if (!ok) return;
+      if (!manual) cheer();
     }
-    showBall(true);
     onEvent('anchored');
   }
 
   async function raiseTo(next, live) {
     set = false;
-    showBall(false);
     const from = ringY;
     const fromCam = camY;
     const to = ringYFor(next);
@@ -737,7 +788,6 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
     set = nextSet;
     ringY = ringYFor(set ? 1 : frac);
     if (cam) camY = restCam();
-    showBall(set);
     place();
   }
 
@@ -758,7 +808,7 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
     if (first || reducedMotion) {
       rigX = 0;
       const partial = intro && !nextSet && nextFrac > 0 && !reducedMotion;
-      camY = partial ? CAM_TOP : target;
+      camY = partial ? camTop : target;
       place();
       loop();
       if (partial && (await wait(700, live))) await panTo(target, 1600);
@@ -777,14 +827,22 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
   return {
     /** goal: overview goal or null. animate: play the change since the last update */
     async update(goal, { animate = false, intro = false } = {}) {
+      // Today redraws for small things too (the logbook offer after a tick). that mustn't cut the
+      // anchor's move short, so only something new to show does
+      const showing = JSON.stringify([goal?.id, goal?.done_today, goal?.due_today, goal?.all_done, goal?.depth, goal?.style, milesOf(goal), flourishFor(goal?.streak ?? 0), wearOf(goal)]);
+      if (!animate && playing === showing) return;
+      const cut = playing;
+      playing = '';
+      clearMasts();
       const due = goal?.due_today ?? 0;
       const nextFrac = due ? goal.done_today / due : 0;
       const nextSet = !!goal?.all_done;
       const newZone = Math.min(4, goal?.zone?.index ?? 0);
       const live = owns(++seq);
       const newDepth = goal?.depth ?? 0;
-      const newTier = tierFor(newDepth);
+      const newTier = tierFor(milesOf(goal));
       const newFlourish = flourishFor(goal?.streak ?? 0);
+      const newWear = wearOf(goal);
 
       if ((goal?.id ?? null) !== goalId || !svg.dataset.ready) {
         style = goal?.style ?? 'classic';
@@ -793,15 +851,17 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
         depth = newDepth;
         tier = newTier;
         flourish = newFlourish;
+        wear = newWear;
         return switchTo(goal, nextFrac, nextSet, live, intro);
       }
       depth = newDepth;
       const newStyle = goal?.style ?? 'classic';
-      if (newTier !== tier || newFlourish !== flourish || newStyle !== style) {
+      if (newTier !== tier || newFlourish !== flourish || newStyle !== style || Object.keys(newWear).some((k) => newWear[k] !== wear[k])) {
         // a tier earned just now waits for celebrateUpgrade() to show the new ship
         if (animate && newTier > tier && !reducedMotion) refit = true;
         tier = newTier;
         flourish = newFlourish;
+        wear = newWear;
         style = newStyle;
         paintVessel();
       }
@@ -814,19 +874,30 @@ export function createScene(svg, { reducedMotion = false, onEvent = () => {}, on
       const prevFrac = frac;
       const prevSet = set;
       frac = nextFrac;
-      if (!animate || reducedMotion) return snap(nextFrac, nextSet, { cam: !manual });
+      if (!animate || reducedMotion) {
+        snap(nextFrac, nextSet, { cam: !manual });
+        // with reduced motion nothing drops, but the goal is still held: say so the same way
+        if (animate && nextSet && !prevSet) {
+          onEvent('landed');
+          onEvent('anchored');
+        } else if (cut && nextSet) onEvent('anchored'); // the drop was cut short, so it's down now
+        return;
+      }
       manual = false; // logging a habit hands the camera back so you see the anchor move
       camSeq++; // the anchor's move takes the camera
-      if (nextSet && !prevSet) return dropToFloor(live);
-      if (nextFrac > prevFrac) return lowerTo(nextFrac, live);
-      if (nextFrac < prevFrac || (prevSet && !nextSet)) return raiseTo(nextFrac, live);
-      return snap(nextFrac, nextSet);
+      playing = showing;
+      if (nextSet && !prevSet) await dropToFloor(live);
+      else if (nextFrac > prevFrac) await lowerTo(nextFrac, live);
+      else if (nextFrac < prevFrac || (prevSet && !nextSet)) await raiseTo(nextFrac, live);
+      else snap(nextFrac, nextSet);
+      if (live()) playing = '';
     },
     /** glide up to the boat */
     lookAtShip() {
       manual = true;
-      return panTo(CAM_TOP);
+      return panTo(camTop);
     },
+    cheer,
     /** the boat just earned a new tier: show it (a rehaul swaps in the whole new ship) */
     celebrateUpgrade(opts) {
       refitShip(opts);

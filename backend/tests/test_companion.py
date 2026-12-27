@@ -1,3 +1,4 @@
+import time
 from datetime import date, datetime
 
 import pytest
@@ -95,12 +96,12 @@ def test_openrouter_parses_reply(monkeypatch):
     class Res:
         status_code, ok = 200, True
 
-        def json(self):
-            return {"choices": [{"message": {"content": " Hello there "}}]}
+        def iter_content(self, _size):
+            return iter([b'{"choices": [{"message": ', b'{"content": " Hello there "}}]}'])
 
     seen = {}
 
-    def fake_post(url, headers, json, timeout):
+    def fake_post(url, headers, json, **_):
         seen.update(url=url, auth=headers["Authorization"], model=json["model"])
         return Res()
 
@@ -113,6 +114,36 @@ def test_openrouter_maps_errors(monkeypatch):
     class Res:
         status_code, ok = 401, False
 
+        def iter_content(self, _size):
+            return iter([])
+
     monkeypatch.setattr(c.requests, "post", lambda *a, **k: Res())
-    with pytest.raises(c.CompanionError, match="rejected"):
+    with pytest.raises(c.CompanionError, match="unavailable") as failed:
         c.openrouter_chat([], api_key="bad", model="m")
+    assert "rejected" in failed.value.detail  # the reason is for the log, not for whoever is chatting
+
+
+def _answer(monkeypatch, *parts, wait=0.0):
+    class Res:
+        status_code, ok = 200, True
+
+        def iter_content(self, _size):
+            for part in parts:
+                time.sleep(wait)
+                yield part
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(c.requests, "post", lambda *a, **k: Res())
+
+
+def test_a_cut_off_answer_says_so(monkeypatch):
+    _answer(monkeypatch, b'{"choices": [{"message": {"content": "Start with"}, "finish_reason": "length"}]}')
+    assert c.openrouter_chat([], api_key="k", model="m").startswith("Start with…")
+
+
+def test_an_answer_that_drips_in_is_given_up_on(monkeypatch):
+    _answer(monkeypatch, *[b" "] * 50, wait=0.02)
+    with pytest.raises(c.CompanionError, match="too long"):
+        c.openrouter_chat([], api_key="k", model="m", deadline=0.1)

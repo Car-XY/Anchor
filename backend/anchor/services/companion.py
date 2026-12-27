@@ -3,7 +3,9 @@ no db/flask imports so the tests can import it directly"""
 from __future__ import annotations
 
 import hashlib
+import json as jsonlib
 import re
+import time
 from datetime import date, datetime, timedelta
 
 import requests
@@ -23,7 +25,15 @@ class CompanionUnavailable(Exception):
 
 
 class CompanionError(Exception):
-    """model call failed, message is ok to show the user"""
+    """model call failed, message is ok to show the user. detail is for the server log"""
+
+    def __init__(self, message: str, detail: str = ""):
+        super().__init__(message)
+        self.detail = detail or message
+
+
+# whoever is chatting can't fix the key or the credits, so they get this and the log gets the reason
+SETUP = "Chat is unavailable right now. That's on our side, not yours. Tips still work in the meantime."
 
 
 # --- persona ---
@@ -119,9 +129,11 @@ def build_context(ov: dict, now: datetime, timezone: str) -> str:
         nxt = f", {z['to_next']} m to the {z['next']}" if z["next"] else ""
         names = ", ".join(habits_by_id[i]["title"] for i in g["habit_ids"] if i in habits_by_id) or "no habits yet"
         status = "" if g.get("status", "active") == "active" else f" [{g['status']}]"
+        v = g.get("voyage")
+        sailed = f" Boat: {v['miles']} miles sailed, {v['weeks']} weeks on course." if v else ""
         lines.append(
             f"- {g['title']}{who}{status}: {g['depth']} m deep, {z['name']}{nxt}; {today_part}; "
-            f"{g['streak']} days in a row fully held; 30-day hold rate {_pct(g['rate30'])}. Habits: {names}."
+            f"{g['streak']} days in a row fully held; 30-day hold rate {_pct(g['rate30'])}.{sailed} Habits: {names}."
         )
     if not ov.get("goals"):
         lines.append("- None yet.")
@@ -192,12 +204,16 @@ def build_context(ov: dict, now: datetime, timezone: str) -> str:
 
 def local_nudges(ov: dict, hour: int) -> list[str]:
     s = ov["summary"]
-    habits = ov["habits"]
+    # goals that are paused or finished have nothing to be nudged about
+    goals = [g for g in ov.get("goals", []) if g.get("status", "active") == "active"]
+    live = {g["id"] for g in goals}
+    habits = [h for h in ov["habits"] if h.get("goal_id") in live]
     tips: list[str] = []
     open_ = [h for h in habits if h["due_today"] and not h["done_today"]]
     at_risk = sorted((h for h in open_ if h["streak"] >= 3), key=lambda h: -h["streak"])
 
-    goals = ov.get("goals", [])
+    if not goals and ov.get("goals"):
+        return ["Everything is resting right now. Resume a goal, or set a new anchor, whenever you're ready."]
     if not goals:
         return ["Start with one goal: who do you want to become? Then add one small habit under it."]
     if not habits:
@@ -256,7 +272,7 @@ def nudge_key(ov: dict, hour: int, animal: str, name: str) -> str:
     """cache key - changes whenever anything the tip depends on changes"""
     s = ov["summary"]
     parts = [ov["today"], str(hour // 3), animal, name, s["sea_state"], str(s["done_today"]), str(s["due_today"])]
-    parts += [f"g{g['id']}:{g['title']}:{len(g['habit_ids'])}" for g in ov.get("goals", [])]
+    parts += [f"g{g['id']}:{g['title']}:{g.get('status')}:{len(g['habit_ids'])}" for g in ov.get("goals", [])]
     parts += [f"{h['id']}:{h['streak']}:{int(h['done_today'])}" for h in ov["habits"]]
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:32]
 
@@ -282,9 +298,11 @@ def openrouter_chat(
     max_tokens: int = 2000,
     temperature: float = 0.7,
     timeout: float = 45,
+    deadline: float = 60,  # for the whole answer. timeout only covers a gap, and a slow drip never has one
 ) -> str:
     if not api_key:
         raise CompanionUnavailable()
+    started = time.monotonic()
     try:
         res = requests.post(
             f"{base_url}/chat/completions",
@@ -296,28 +314,35 @@ def openrouter_chat(
                 "X-Title": "Anchor",
             },
             json={"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature},
-            timeout=timeout,
+            timeout=(10, timeout),
+            stream=True,
         )
+        raw = bytearray()
+        for byte in res.iter_content(1):  # anything bigger waits until it's full
+            raw += byte
+            if time.monotonic() - started > deadline:
+                res.close()
+                raise CompanionError("That answer took too long, so Anchor stopped waiting. Try again in a minute.")
     except requests.RequestException as exc:
         raise CompanionError(
             "Anchor couldn't reach the AI service just now. That's on our side, not yours. Tips still work, so try chat again in a few minutes."
         ) from exc
     if res.status_code == 401:
-        raise CompanionError("The OpenRouter API key was rejected. Check OPENROUTER_API_KEY in your .env.")
+        raise CompanionError(SETUP, "the OpenRouter API key was rejected, check OPENROUTER_API_KEY")
     if res.status_code == 402:
-        raise CompanionError("The OpenRouter account is out of credits.")
+        raise CompanionError(SETUP, "the OpenRouter account is out of credits")
     if res.status_code == 429:
         raise CompanionError("The companion is getting too many requests. Try again in a minute.")
     if not res.ok:
         try:
-            detail = res.json()["error"]["message"]
+            detail = jsonlib.loads(raw)["error"]["message"]
         except (ValueError, KeyError, TypeError):
             detail = ""
         raise CompanionError(
             f"The companion service returned an error ({res.status_code}){': ' + detail[:200] if detail else ''}. Try again shortly."
         )
     try:
-        choice = res.json()["choices"][0]
+        choice = jsonlib.loads(raw)["choices"][0]
         content = choice["message"]["content"]
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise CompanionError("The companion sent back an empty reply. Try again.") from exc
@@ -326,4 +351,6 @@ def openrouter_chat(
             # the model spent the whole token budget thinking
             raise CompanionError("The model ran out of room before answering. Try again, or pick a model that thinks less.")
         raise CompanionError("The companion sent back an empty reply. Try again.")
+    if choice.get("finish_reason") == "length":
+        return f"{content.strip()}…\n\n*My answer was cut off here. Ask me to go on if you'd like the rest.*"
     return content.strip()

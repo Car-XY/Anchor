@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+import time
+from collections import defaultdict, deque
+from contextlib import contextmanager
+from threading import Lock
 
 from flask import current_app, jsonify
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 
 from ..auth import ApiError, current_user, login_required
 from ..extensions import db
@@ -23,6 +26,39 @@ from ..services.companion import (
 from . import body, bp, text
 
 HISTORY = 30  # messages of conversation sent to the model
+AT_ONCE = 4  # answers being waited for at the same time, so chat can't take all 8 of the server's threads
+TIPS_PER_HOUR = 12  # asked from the model. after that the tips come from Anchor itself
+
+# in memory, which is enough for one server process (see the Dockerfile). counted here instead of from
+# the saved messages, because clearing the chat would reset the limit
+_asked: dict[tuple[str, int], deque[float]] = defaultdict(deque)
+_waiting: set[tuple[str, int]] = set()
+_lock = Lock()
+
+
+@contextmanager
+def _turn(kind: str, user_id: int, per_hour: int):
+    """one question at a time for each person, and a limit for each hour. a failed one doesn't count"""
+    key, now = (kind, user_id), time.monotonic()
+    with _lock:
+        for old in [k for k, times in _asked.items() if not times or now - times[-1] > 3600]:
+            del _asked[old]
+        if key in _waiting:
+            raise ApiError("Still answering your last message. Give it a moment.", 429)
+        if sum(now - t < 3600 for t in _asked.get(key, ())) >= per_hour:
+            raise ApiError("That's a lot of messages for one hour. Take a breather and come back soon.", 429)
+        if len(_waiting) >= AT_ONCE:
+            raise ApiError("A lot of people are chatting right now. Try again in a minute.", 503)
+        _waiting.add(key)
+    try:
+        yield
+        with _lock:
+            _asked[key].append(now)
+            while len(_asked[key]) > per_hour:
+                _asked[key].popleft()
+    finally:
+        with _lock:
+            _waiting.discard(key)
 
 
 def _configured() -> bool:
@@ -68,14 +104,18 @@ def nudge():
         return _tips(user.nudge_text.split("\n"), "cache")
     if _configured():
         try:
-            reply = _ask(user, [{"role": "user", "content": NUDGE_INSTRUCTION}], ov, max_tokens=1200, temperature=0.8)
+            with _turn("tip", user.id, TIPS_PER_HOUR):
+                question = [{"role": "user", "content": NUDGE_INSTRUCTION}]
+                reply = _ask(user, question, ov, max_tokens=1200, temperature=0.8, timeout=15, deadline=20)
             tips = parse_tips(reply)
             if tips:
                 user.nudge_key, user.nudge_text = key, "\n".join(tips)
                 db.session.commit()
                 return _tips(tips, "ai")
         except CompanionError as exc:
-            current_app.logger.warning("Companion nudge failed: %s", exc)
+            current_app.logger.warning("Companion nudge failed: %s", exc.detail)
+        except ApiError:
+            pass  # over the limit or busy: a tip of our own will do
     return _tips(pick_local(ov, hour, key), "local")
 
 
@@ -106,15 +146,6 @@ def send_message():
             "The companion isn't connected yet. Add OPENROUTER_API_KEY to your .env file and restart Anchor.", 503
         )
 
-    hour_ago = datetime.now(timezone.utc) - timedelta(hours=1)
-    recent = db.session.scalar(
-        select(func.count(ChatMessage.id)).where(
-            ChatMessage.user_id == user.id, ChatMessage.role == "user", ChatMessage.created_at >= hour_ago
-        )
-    )
-    if recent >= current_app.config["COMPANION_MESSAGES_PER_HOUR"]:
-        raise ApiError("That's a lot of messages for one hour. Take a breather and come back soon.", 429)
-
     history = db.session.scalars(
         select(ChatMessage).where(ChatMessage.user_id == user.id).order_by(ChatMessage.id.desc()).limit(HISTORY)
     ).all()
@@ -127,10 +158,12 @@ def send_message():
     messages.append({"role": "user", "content": content})
 
     try:
-        reply = _ask(user, messages)
+        with _turn("chat", user.id, current_app.config["COMPANION_MESSAGES_PER_HOUR"]):
+            reply = _ask(user, messages)
     except CompanionUnavailable:
         raise ApiError("The companion isn't connected yet.", 503)
     except CompanionError as exc:
+        current_app.logger.warning("Companion chat failed: %s", exc.detail)
         raise ApiError(str(exc), 502)
 
     rows = [ChatMessage(user_id=user.id, role="assistant", content=tip)] if tip else []
